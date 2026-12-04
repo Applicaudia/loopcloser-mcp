@@ -45,7 +45,7 @@ describe('audit probe catalog', () => {
     ]);
     expect(denyByCategory('privilege-escalation')).toEqual([
       'privesc_users_other_doc_write',
-      'privesc_users_own_entitlements_write',
+      'privesc_users_cross_uid_entitlements_write',
       'privesc_generation_doc_write',
     ]);
     expect(denyByCategory('allow-control')).toEqual([]);

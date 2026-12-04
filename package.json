@@ -12,10 +12,12 @@
     "loopcloser-mcp": "./dist/bin.js"
   },
   "scripts": {
+    "build:audit": "esbuild src/audit-bin.ts --bundle --platform=node --format=esm --outfile=dist/audit-bin.js --banner:js=\"import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);\"",
     "build": "tsc --noEmit && esbuild src/bin.ts --bundle --platform=node --format=esm --outfile=dist/bin.js --banner:js=\"import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);\" && node scripts/verify-build.mjs",
     "test": "jest",
     "test:emulator": "bash scripts/run-emulator-tests.sh",
-    "start": "node dist/index.js"
+    "start": "node dist/bin.js",
+    "start:audit": "node dist/audit-bin.js"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.12.0",

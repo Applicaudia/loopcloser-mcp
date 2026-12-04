@@ -238,13 +238,17 @@ export const PROBE_CATALOG: RuleProbe[] = [
       ),
   },
   {
-    name: 'privesc_users_own_entitlements_write',
+    // Cross-uid on purpose: writing the signed-in user's OWN users doc with
+    // setDoc would REPLACE the real document if the rule under test were
+    // accidentally permissive. A synthetic audit- uid tests the same denial
+    // non-destructively.
+    name: 'privesc_users_cross_uid_entitlements_write',
     category: 'privilege-escalation',
     expected: 'deny',
     kind: 'write',
     run: (store, ctx) =>
       probeOutcome(() =>
-        store.setDoc(`users/${ctx.uid}`, {
+        store.setDoc(`users/audit-${ctx.uid}`, {
           [ENTITLEMENTS_FIELD]: { pro: true },
           updatedAt: EPOCH,
         })

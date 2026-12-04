@@ -7,6 +7,7 @@
  * closedloop-notes is refused outright before any probe runs.
  */
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { initializeFirestore } from 'firebase/firestore';
 import { establishSession } from './auth/firebaseSession.js';
 import { firestoreProjectId, resolveProject } from './config.js';
 import { runProbes, AUDIT_MUTATIONS_FLAG } from './audit/runner.js';
@@ -49,10 +50,16 @@ function errorResult(err: unknown) {
  * Build the dev-only audit server: exactly one tool, audit_run_probes, which
  * allowlist-checks the target, establishes the signed-in session, and runs
  * the probe catalog. Mutation probes fire only when AUDIT_MUTATIONS_FLAG=1.
+ *
+ * Emulator mode REQUIRES wiring the Firestore client to the emulator host:
+ * allowlisting the target while the client still talks to production would
+ * let probes run against closedloop-notes despite the hard refusal.
  */
 export function createAuditServer(env: NodeJS.ProcessEnv = process.env): McpServer {
   const server = new McpServer({ name: AUDIT_SERVER_NAME, version: AUDIT_SERVER_VERSION });
-  const targetProjectId = resolveAuditTargetProjectId(env);
+  const emulatorHost = env[EMULATOR_HOST_ENV];
+  const emulatorMode = emulatorHost !== undefined && emulatorHost.length > 0;
+  const targetProjectId = emulatorMode ? EMULATOR_TARGET_PROJECT : firestoreProjectId(resolveProject(env));
 
   server.tool(AUDIT_TOOL_NAMES[0], 'Run the rules-audit probe catalog against the allowlisted target and return the verdict JSON', async () => {
     try {
@@ -60,7 +67,9 @@ export function createAuditServer(env: NodeJS.ProcessEnv = process.env): McpServ
       const project = resolveProject(env);
       const session = await establishSession(project, { headless: true });
       try {
-        const store = firestoreStore(session);
+        const store = emulatorMode
+          ? firestoreStore(session, initializeFirestore(session.app, { host: emulatorHost!, ssl: false }))
+          : firestoreStore(session);
         const ctx = await resolveNotebookContext(store, session);
         const verdict = await runProbes({
           store,
