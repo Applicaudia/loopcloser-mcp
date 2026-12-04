@@ -1,4 +1,7 @@
 /** REQ-MCP-007: full rules-audit catalog against the Firestore emulator. See docs/requirements.md. */
+import { spawn } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
 /**
  * SCN-MCP-007 integration leg: the FULL probe catalog runs against a real
  * Firestore emulator with functions/firestore.rules enforced, authenticated
@@ -143,4 +146,91 @@ maybeDescribe('rules audit against the Firestore emulator (rules enforced)', () 
     expect(gapProbe?.expected).toBe('deny');
     expect(result).toMatchObject({ expected: 'deny', actual: 'allow', pass: false });
   });
+});
+
+interface McpChild { child: ReturnType<typeof spawn>; request(id: number, method: string, params?: object): Promise<any>; close(): void }
+
+function spawnMcp(entry: string, env: NodeJS.ProcessEnv): McpChild {
+  const child = spawn('node', [entry], { env, stdio: ['pipe', 'pipe', 'pipe'] });
+  let buffer = '';
+  const pending = new Map<number, (message: any) => void>();
+  child.stdout.on('data', (chunk: Buffer) => {
+    buffer += chunk.toString('utf8');
+    let index: number;
+    while ((index = buffer.indexOf('\n')) >= 0) {
+      const line = buffer.slice(0, index).trim();
+      buffer = buffer.slice(index + 1);
+      if (!line) continue;
+      try {
+        const message = JSON.parse(line);
+        if (message.id !== undefined && pending.has(message.id)) {
+          pending.get(message.id)!(message);
+          pending.delete(message.id);
+        }
+      } catch {
+        // ignore non-JSON
+      }
+    }
+  });
+  child.stderr.on('data', () => {});
+  return {
+    child,
+    request(id: number, method: string, params?: object): Promise<any> {
+      return new Promise((resolve, reject) => {
+        pending.set(id, resolve);
+        child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`);
+        setTimeout(() => reject(new Error(`no response for ${method}`)), TEST_TIMEOUT_MS).unref?.();
+      });
+    },
+    close() {
+      child.kill('SIGTERM');
+    },
+  };
+}
+
+// -- Entry-path smoke: the audit MCP server entry itself (finding: runProbes
+//    coverage alone masked a dead emulator sign-in path inside the entry). --
+const ENTRY_SMOKE = RUN_EMULATOR_TESTS && existsSync(join(process.cwd(), 'dist', 'audit-bin.js'));
+maybeDescribe('audit entry smoke (dist/audit-bin.js through real stdio)', () => {
+  jest.setTimeout(TEST_TIMEOUT_MS);
+
+  it('completes the MCP handshake and passes the probe catalog via the entry (SCN-MCP-007 entry leg)', async () => {
+    // Ensure the entry's email/password credential exists on the Auth emulator.
+    const entryEmail = `audit-entry@${TEST_EMAIL_DOMAIN}`;
+    const seed = await createEmulatorSession('audit-entry');
+    // The audit entry resolves the caller's active notebook generation; the
+    // entry credential needs its own (synthetic) notebook header. Probes only
+    // touch audit- synthetic docs under it.
+    await seed.store.setDoc(notebookDocPath(seed.session.uid), {
+      activeGenerationId: 'audit-gen',
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    });
+
+    const mcp = spawnMcp('dist/audit-bin.js', {
+      ...process.env,
+      LOOPCLOSER_MCP_EMAIL: entryEmail,
+      LOOPCLOSER_MCP_PASSWORD: TEST_USER_PASSWORD,
+    });
+    const timeout = setTimeout(() => mcp.close(), TEST_TIMEOUT_MS);
+    try {
+      const init = await mcp.request(1, 'initialize', {
+        protocolVersion: '2024-11-05',
+        capabilities: {},
+        clientInfo: { name: 'audit-entry-smoke', version: '0.0.0' },
+      });
+      expect(init.result).toBeDefined();
+      const list = await mcp.request(2, 'tools/list', {});
+      const names = (list.result?.tools ?? []).map((tool: { name: string }) => tool.name);
+      expect(names).toEqual(['audit_run_probes']);
+      const call = await mcp.request(3, 'tools/call', { name: 'audit_run_probes', arguments: {} });
+      const verdict = JSON.parse(call.result?.content?.[0]?.text ?? '{}');
+      expect(verdict.targetProjectId).toBe('firestore-emulator');
+      expect(verdict.passed).toBe(true);
+      expect(verdict.results.length).toBeGreaterThan(0);
+    } finally {
+      clearTimeout(timeout);
+      mcp.close();
+    }
+  }, TEST_TIMEOUT_MS);
 });

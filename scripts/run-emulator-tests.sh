@@ -103,12 +103,15 @@ fi
 echo "Emulators ready (firestore $EMU_HOST:$FIRESTORE_PORT, auth $EMU_HOST:$AUTH_PORT)"
 
 cd "$MCP_ROOT"
+# Build the bundles first: the emulator suite smoke-tests dist/audit-bin.js
+# through its real stdio entry.
+( cd "$(dirname "$0")/.." && npm run build >/dev/null )
 export FIRESTORE_EMULATOR_HOST="$EMU_HOST:$FIRESTORE_PORT"
 export FIREBASE_AUTH_EMULATOR_HOST="$EMU_HOST:$AUTH_PORT"
 export GCLOUD_PROJECT="$EMU_PROJECT"
 
 set +e
-npx jest --testPathPattern emulator --runInBand "$@"
+npx jest --testPathPattern emulator --runInBand --forceExit "$@"
 JEST_STATUS=$?
 set -e
 

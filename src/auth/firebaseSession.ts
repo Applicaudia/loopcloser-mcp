@@ -108,15 +108,18 @@ async function launchBrowser(authorizeUrl: string): Promise<void> {
 export interface SessionRouting {
   /** Wire Auth to a Firebase Auth emulator instead of production identitytoolkit. */
   authEmulatorHost?: string;
-  /** Token-cache key override (e.g. 'emulator'): never mixes with prod cache entries. */
+  /** Token-cache key override (e.g. 'firestore-emulator'): never mixes with prod cache entries. */
   cacheKey?: string;
+  /** App projectId override: single-project-mode emulators serve exactly one project. */
+  projectIdOverride?: string;
 }
 
 /** Create the SDK app+auth pair for a deployment (idempotent per project). */
 function ensureApp(project: ProjectId, routing: SessionRouting = {}): { app: FirebaseApp; auth: Auth } {
   const appName = routing.authEmulatorHost ? `${project}-emulator` : project;
   const existing = getApps().find((app) => app.name === appName);
-  const app = existing ?? initializeApp(FIREBASE_WEB_CONFIGS[project], appName);
+  const appConfig = { ...FIREBASE_WEB_CONFIGS[project], ...(routing.projectIdOverride ? { projectId: routing.projectIdOverride } : {}) };
+  const app = existing ?? initializeApp(appConfig, appName);
   const auth = getAuth(app);
   if (routing.authEmulatorHost) {
     // Idempotent: connected emulators reject a second connect with the same host.
@@ -217,7 +220,10 @@ export async function signInWithEmailPassword(
   env: NodeJS.ProcessEnv = process.env,
   routing: SessionRouting = {},
 ): Promise<SessionHandle> {
-  if (project === PROJECT_PROD) throw new EmailPasswordRefusedError(project);
+  // The refusal guards prod identitytoolkit + prod data. Emulator-routed
+  // sessions touch neither (Auth emulator + emulator cache key), so the QA
+  // password credential is exactly right there.
+  if (project === PROJECT_PROD && !routing.authEmulatorHost) throw new EmailPasswordRefusedError(project);
   const email = env[EMAIL_PASSWORD_ENV_EMAIL];
   const password = env[EMAIL_PASSWORD_ENV_PASSWORD];
   if (!email || !password) {

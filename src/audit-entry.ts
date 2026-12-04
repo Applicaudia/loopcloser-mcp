@@ -8,7 +8,7 @@
  */
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { initializeFirestore } from 'firebase/firestore';
-import { establishSession } from './auth/firebaseSession.js';
+import { establishSession, signInWithEmailPassword } from './auth/firebaseSession.js';
 import { firestoreProjectId, resolveProject } from './config.js';
 import { runProbes, AUDIT_MUTATIONS_FLAG } from './audit/runner.js';
 import { AUDIT_TOOL_NAMES } from './tools.js';
@@ -27,6 +27,14 @@ export const AUDIT_SERVER_NAME = 'loopcloser-mcp-audit';
 const AUDIT_SERVER_VERSION = '0.2.0';
 /** Env var whose presence marks the Firestore emulator as the audit target. */
 const EMULATOR_HOST_ENV = 'FIRESTORE_EMULATOR_HOST';
+/** Env var naming the Auth emulator host (required in emulator mode). */
+const AUTH_EMULATOR_HOST_ENV = 'FIREBASE_AUTH_EMULATOR_HOST';
+/** Env creds for the Auth-emulator sign-in (QA email/password, refused on prod). */
+const EMAIL_ENV = 'LOOPCLOSER_MCP_EMAIL';
+const PASSWORD_ENV = 'LOOPCLOSER_MCP_PASSWORD';
+/** Project id the emulator serves (single-project mode). */
+const EMULATOR_PROJECT_ENV = 'GCLOUD_PROJECT';
+const EMULATOR_PROJECT_DEFAULT = 'loopcloser-mcp-emulator';
 /** Allowlist entry standing in for whatever project the emulator serves. */
 const EMULATOR_TARGET_PROJECT = 'firestore-emulator';
 
@@ -64,14 +72,33 @@ export function createAuditServer(env: NodeJS.ProcessEnv = process.env): McpServ
   if (emulatorMode && !/^([a-zA-Z0-9.-]+):(\d{1,5})$/.test(emulatorHost!)) {
     throw new Error(`invalid ${EMULATOR_HOST_ENV}: expected host:port, got ${emulatorHost}`);
   }
-  const targetProjectId = emulatorMode ? EMULATOR_TARGET_PROJECT : firestoreProjectId(resolveProject(env));
-  const routing = emulatorMode ? { authEmulatorHost: emulatorHost!, cacheKey: EMULATOR_TARGET_PROJECT } : undefined;
+  const targetProjectId = resolveAuditTargetProjectId(env);
+  const routing = emulatorMode
+    ? {
+        authEmulatorHost: env[AUTH_EMULATOR_HOST_ENV] !== undefined && env[AUTH_EMULATOR_HOST_ENV]!.length > 0
+          ? env[AUTH_EMULATOR_HOST_ENV]!
+          : undefined,
+        cacheKey: EMULATOR_TARGET_PROJECT,
+        projectIdOverride: env[EMULATOR_PROJECT_ENV] !== undefined && env[EMULATOR_PROJECT_ENV]!.length > 0
+          ? env[EMULATOR_PROJECT_ENV]!
+          : EMULATOR_PROJECT_DEFAULT,
+      }
+    : undefined;
 
   server.tool(AUDIT_TOOL_NAMES[0], 'Run the rules-audit probe catalog against the allowlisted target and return the verdict JSON (envelope field targetProjectId names the audited target)', async () => {
     try {
       assertAuditTargetAllowed(targetProjectId);
       const project = resolveProject(env);
-      const session = await establishSession(project, { headless: true, routing });
+      if (routing && !routing.authEmulatorHost) {
+        throw new Error(`emulator audit requires ${AUTH_EMULATOR_HOST_ENV} (host:port) so the Auth leg also routes to the emulator`);
+      }
+      // Emulator mode signs in with the QA email/password credential against
+      // the Auth emulator: the OAuth path is prod-bound (identitytoolkit) and
+      // its headless form cannot establish a session at all. The password
+      // path refuses prod outright, so this stays an emulator/QA-only flow.
+      const session = emulatorMode
+        ? await signInWithEmailPassword(project, env, routing)
+        : await establishSession(project, { headless: true });
       try {
         const store = emulatorMode
           ? firestoreStore(session, initializeFirestore(session.app, { host: emulatorHost!, ssl: false }))

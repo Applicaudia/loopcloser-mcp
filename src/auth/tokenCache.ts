@@ -20,7 +20,7 @@ export function cacheDir(): string {
   return join(homedir(), CACHE_DIR_NAME);
 }
 
-/** Cache file for one deployment; keys cannot contain separators (ProjectId or a routing cacheKey like 'emulator'). */
+/** Cache file for one deployment; keys cannot contain separators (ProjectId or a routing cacheKey like 'firestore-emulator'). */
 export function tokenCacheFile(project: string, dir: string = cacheDir()): string {
   return join(dir, `${TOKEN_FILE_PREFIX}${project}.json`);
 }

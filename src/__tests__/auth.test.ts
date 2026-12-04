@@ -85,6 +85,7 @@ describe('sign-in guards', () => {
     })).rejects.toBeInstanceOf(EmailPasswordRefusedError);
   });
 
+
   it('requires env credentials for the QA fallback', async () => {
     await expect(signInWithEmailPassword(PROJECT_QA, {})).rejects.toThrow('must be set');
   });
