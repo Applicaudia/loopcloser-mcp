@@ -91,15 +91,14 @@ export function validateReviewQuestion(question: ReviewQuestion): ReviewQuestion
   return omitUndefined({ ...question, prompt: question.prompt.trim() });
 }
 
-/** Validate each question, drop duplicate kind:prompt pairs (first wins), cap the count. */
+/** Validate each question, drop duplicate kind:prompt pairs (first wins), cap the count.
+ * Mirrors upstream normalizeQuestions exactly: duplicate prompts are dropped,
+ * duplicate ids are tolerated (imports and app writes allow them). */
 export function normalizeQuestions(questions: readonly ReviewQuestion[]): ReviewQuestion[] {
   const out: ReviewQuestion[] = [];
   const seenPrompts = new Set<string>();
-  const seenIds = new Set<string>();
   for (const question of questions) {
     const validated = validateReviewQuestion(question);
-    requires(!seenIds.has(validated.id), `duplicate question id ${validated.id}`);
-    seenIds.add(validated.id);
     const key = `${validated.kind}:${validated.prompt}`;
     if (seenPrompts.has(key)) continue;
     seenPrompts.add(key);
@@ -109,7 +108,13 @@ export function normalizeQuestions(questions: readonly ReviewQuestion[]): Review
   return out;
 }
 
+/** Rules-mirrored key allowlist for reviewTemplates (upstream REVIEW360_ALLOWED_KEYS.reviewTemplates; pinned by the parent drift-guard suite). */
+export const TEMPLATE_ALLOWED_KEYS = ['id', 'name', 'origin', 'questions', 'sourceId', 'approvedAt', 'createdAt', 'updatedAt'] as const;
+
 export function validateReviewTemplateRecord(record: ReviewTemplateRecord): ReviewTemplateRecord {
+  for (const key of Object.keys(record)) {
+    requires((TEMPLATE_ALLOWED_KEYS as readonly string[]).includes(key), `unknown reviewTemplates key: ${key}`);
+  }
   requireSafeId(record.id, 'template id');
   requires(typeof record.name === 'string' && record.name.trim().length > 0, 'template name must be a non-empty string');
   requires(record.name.length <= NOTEBOOK_SHORT_FIELD_MAX, 'template name exceeds the short-field cap');

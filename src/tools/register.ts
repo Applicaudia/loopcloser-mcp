@@ -13,6 +13,7 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { establishSession, type SessionHandle } from '../auth/firebaseSession.js';
 import type { ProjectId } from '../config.js';
 import { MEMBER_TEAM_IDS_MAX, NOTEBOOK_SHORT_FIELD_MAX, NOTEBOOK_TEXT_FIELD_MAX, REVIEW_RATING_MAX, REVIEW_RATING_MIN_FLOOR, REVIEW_TEMPLATE_QUESTIONS_MAX } from '../loopcloser/records.js';
+import { notebookDocPath } from '../loopcloser/paths.js';
 import { firestoreStore, resolveNotebookContext, type NotebookContext, type NotebookStore } from '../loopcloser/store.js';
 import { getPerson, listRoster, setTeam } from './rosterTools.js';
 import { createQuestionSet, getQuestionSet, listQuestionSets, updateQuestionSet } from './questionSetTools.js';
@@ -64,7 +65,7 @@ async function withStoreForMutation<T extends object>(
 ): Promise<T & { warning?: string }> {
   const { store, ctx } = await getStore();
   const result = await fn(store, ctx);
-  const header = await store.getDoc<{ activeGenerationId?: string }>(`notebooks/${ctx.uid}`);
+  const header = await store.getDoc<{ activeGenerationId?: string }>(notebookDocPath(ctx.uid));
   if (header?.activeGenerationId && header.activeGenerationId !== ctx.generationId) {
     return {
       ...result,

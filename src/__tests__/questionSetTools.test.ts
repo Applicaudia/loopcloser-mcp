@@ -115,11 +115,10 @@ describe('update_question_set', () => {
     expect(created.questions).toHaveLength(1);
   });
 
-  it('rejects duplicate question ids', async () => {
+  it('tolerates duplicate question ids exactly like the app validator (upstream parity)', async () => {
     const store = fakeStore({});
-    await expect(
-      createQuestionSet(store, TEST_CTX, { name: 'Bad', questions: [freeText('q1', 'A'), freeText('q1', 'B')] })
-    ).rejects.toThrow('duplicate question id');
+    const created = await createQuestionSet(store, TEST_CTX, { name: 'Parity', questions: [freeText('q1', 'A'), freeText('q1', 'B')] });
+    expect(created.questions.map((q) => q.id)).toEqual(['q1', 'q1']);
   });
 
   it('rejects no-op updates on an existing set', async () => {

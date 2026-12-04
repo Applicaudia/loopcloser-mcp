@@ -77,6 +77,9 @@ export async function getPerson(store: NotebookStore, ctx: NotebookContext, memb
     store.listDocs<TeamRecord>(teamsPath(ctx.uid, ctx.generationId)),
   ]);
   if (!member) throw new McpValidationError(`no person found with id ${memberId}`);
+  if (member.lifecycle === 'purged') {
+    throw new McpValidationError(`person ${memberId} was deleted`);
+  }
   const teamNameById = new Map(rawTeams.map((team) => [team.id, team.name]));
   return toSummary(member, teamNameById);
 }

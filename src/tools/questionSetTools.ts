@@ -95,7 +95,7 @@ export async function updateQuestionSet(
   // approve=true re-approves the revised content in the same write.
   const approving = args.approve === true;
   const unapproving = contentChanged && existing.approvedAt !== undefined && !approving;
-  if (!contentChanged && !approving) {
+  if (!contentChanged && !args.approve) {
     throw new McpValidationError('nothing to update: pass name, questions, or approve');
   }
   if (!contentChanged && approving && existing.approvedAt !== undefined) {

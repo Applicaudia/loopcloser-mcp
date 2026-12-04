@@ -1,16 +1,14 @@
 /** In-memory NotebookStore for unit tests (rule-respecting logic only). */
-import type { NotebookStore } from '../loopcloser/store.js';
+import { deleteField, type NotebookStore } from '../loopcloser/store.js';
 
 /**
  * Firestore delete sentinel detection: deleteField() returns a fresh
- * DeleteFieldValueImpl instance per call (not a singleton), so the fake
- * store recognizes it by the SDK's internal method name.
+ * instance per call, so the fake store compares against the sentinel's
+ * constructor (survives minification and SDK instance churn).
  */
+const DELETE_SENTINEL_CLASS = deleteField().constructor;
 function isDeleteSentinel(value: unknown): boolean {
-  return (
-    typeof value === 'object' && value !== null &&
-    (value as { constructor?: { name?: string } }).constructor?.name === 'DeleteFieldValueImpl'
-  );
+  return typeof value === 'object' && value !== null && value.constructor === DELETE_SENTINEL_CLASS;
 }
 
 export function fakeStore(
