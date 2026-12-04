@@ -1,0 +1,30 @@
+{
+  "name": "loopcloser-mcp",
+  "version": "0.1.0",
+  "private": true,
+  "description": "LoopCloser MCP server: rule-respecting Firestore access (roster, 360 question sets, review cycles) for AI agents",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "bin": {
+    "loopcloser-mcp": "./dist/bin.js"
+  },
+  "scripts": {
+    "build": "tsc --noEmit && esbuild src/bin.ts --bundle --platform=node --format=esm --outfile=dist/bin.js",
+    "test": "jest",
+    "start": "node dist/index.js"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.12.0",
+    "firebase": "^11.10.0"
+  },
+  "devDependencies": {
+    "@types/jest": "^29.5.14",
+    "@types/node": "^22.15.0",
+    "esbuild": "^0.25.0",
+    "jest": "^29.7.0",
+    "ts-jest": "^29.3.4",
+    "typescript": "^5.8.0"
+  }
+}
