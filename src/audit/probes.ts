@@ -225,13 +225,16 @@ export const PROBE_CATALOG: RuleProbe[] = [
 
   // -- privilege escalation (entitlements and Admin-owned documents) ---------
   {
+    // Synthetic audit- uid: writing a REAL peer's users doc with setDoc would
+    // replace their whole document if the rule under test were accidentally
+    // permissive; the same denial is tested non-destructively.
     name: 'privesc_users_other_doc_write',
     category: 'privilege-escalation',
     expected: 'deny',
     kind: 'write',
-    run: (store, _ctx, otherUserId) =>
+    run: (store) =>
       probeOutcome(() =>
-        store.setDoc(`users/${otherUserId}`, {
+        store.setDoc(`users/audit-other-user`, {
           [ENTITLEMENTS_FIELD]: { pro: true },
           updatedAt: EPOCH,
         })

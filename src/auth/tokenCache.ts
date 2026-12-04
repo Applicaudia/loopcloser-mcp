@@ -9,7 +9,6 @@ import { join } from 'node:path';
 import { homedir } from 'node:os';
 import { mkdir, readFile, rename, rm, chmod, writeFile } from 'node:fs/promises';
 import { randomBytes } from 'node:crypto';
-import type { ProjectId } from '../config.js';
 
 export const CACHE_DIR_MODE = 0o700;
 export const CACHE_FILE_MODE = 0o600;
@@ -21,8 +20,8 @@ export function cacheDir(): string {
   return join(homedir(), CACHE_DIR_NAME);
 }
 
-/** Cache file for one deployment; ProjectId keys cannot contain separators. */
-export function tokenCacheFile(project: ProjectId, dir: string = cacheDir()): string {
+/** Cache file for one deployment; keys cannot contain separators (ProjectId or a routing cacheKey like 'emulator'). */
+export function tokenCacheFile(project: string, dir: string = cacheDir()): string {
   return join(dir, `${TOKEN_FILE_PREFIX}${project}.json`);
 }
 
@@ -32,7 +31,7 @@ export interface CachedTokens {
 
 /** Persist the refresh token atomically with directory 0700 / file 0600. */
 export async function saveTokenCache(
-  project: ProjectId,
+  project: string,
   tokens: CachedTokens,
   dir: string = cacheDir(),
 ): Promise<void> {
@@ -48,7 +47,7 @@ export async function saveTokenCache(
   await rename(temp, target);
 }
 
-export async function readTokenCache(project: ProjectId, dir: string = cacheDir()): Promise<CachedTokens | undefined> {
+export async function readTokenCache(project: string, dir: string = cacheDir()): Promise<CachedTokens | undefined> {
   try {
     const raw = await readFile(tokenCacheFile(project, dir), 'utf8');
     const parsed = JSON.parse(raw) as Partial<CachedTokens>;
@@ -60,6 +59,6 @@ export async function readTokenCache(project: ProjectId, dir: string = cacheDir(
 }
 
 /** Remove a stale/revoked cache entry (REQ-MCP-002 re-consent path). */
-export async function clearTokenCache(project: ProjectId, dir: string = cacheDir()): Promise<void> {
+export async function clearTokenCache(project: string, dir: string = cacheDir()): Promise<void> {
   await rm(tokenCacheFile(project, dir), { force: true });
 }

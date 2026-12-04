@@ -51,21 +51,27 @@ function errorResult(err: unknown) {
  * allowlist-checks the target, establishes the signed-in session, and runs
  * the probe catalog. Mutation probes fire only when AUDIT_MUTATIONS_FLAG=1.
  *
- * Emulator mode REQUIRES wiring the Firestore client to the emulator host:
- * allowlisting the target while the client still talks to production would
- * let probes run against closedloop-notes despite the hard refusal.
+ * Emulator mode REQUIRES wiring the Firestore client AND Auth to the emulator
+ * hosts: allowlisting the target while any client leg still talks to
+ * production would let probes run against closedloop-notes despite the hard
+ * refusal, and would mix emulator session state into the prod token cache
+ * (separate cacheKey 'emulator' prevents that).
  */
 export function createAuditServer(env: NodeJS.ProcessEnv = process.env): McpServer {
   const server = new McpServer({ name: AUDIT_SERVER_NAME, version: AUDIT_SERVER_VERSION });
   const emulatorHost = env[EMULATOR_HOST_ENV];
   const emulatorMode = emulatorHost !== undefined && emulatorHost.length > 0;
+  if (emulatorMode && !/^([a-zA-Z0-9.-]+):(\d{1,5})$/.test(emulatorHost!)) {
+    throw new Error(`invalid ${EMULATOR_HOST_ENV}: expected host:port, got ${emulatorHost}`);
+  }
   const targetProjectId = emulatorMode ? EMULATOR_TARGET_PROJECT : firestoreProjectId(resolveProject(env));
+  const routing = emulatorMode ? { authEmulatorHost: emulatorHost!, cacheKey: EMULATOR_TARGET_PROJECT } : undefined;
 
-  server.tool(AUDIT_TOOL_NAMES[0], 'Run the rules-audit probe catalog against the allowlisted target and return the verdict JSON', async () => {
+  server.tool(AUDIT_TOOL_NAMES[0], 'Run the rules-audit probe catalog against the allowlisted target and return the verdict JSON (envelope field targetProjectId names the audited target)', async () => {
     try {
       assertAuditTargetAllowed(targetProjectId);
       const project = resolveProject(env);
-      const session = await establishSession(project, { headless: true });
+      const session = await establishSession(project, { headless: true, routing });
       try {
         const store = emulatorMode
           ? firestoreStore(session, initializeFirestore(session.app, { host: emulatorHost!, ssl: false }))

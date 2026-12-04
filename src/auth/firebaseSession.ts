@@ -10,6 +10,7 @@
  * EmailAuthProvider credential, refused outright when the target is prod.
  */
 import {
+  connectAuthEmulator,
   getAuth,
   GoogleAuthProvider,
   EmailAuthProvider,
@@ -104,15 +105,28 @@ async function launchBrowser(authorizeUrl: string): Promise<void> {
   }
 }
 
-/** Create the SDK app+auth pair for a deployment (idempotent per project). */
-function ensureApp(project: ProjectId): { app: FirebaseApp; auth: Auth } {
-  const existing = getApps().find((app) => app.name === project);
-  const app = existing ?? initializeApp(FIREBASE_WEB_CONFIGS[project], project);
-  return { app, auth: getAuth(app) };
+export interface SessionRouting {
+  /** Wire Auth to a Firebase Auth emulator instead of production identitytoolkit. */
+  authEmulatorHost?: string;
+  /** Token-cache key override (e.g. 'emulator'): never mixes with prod cache entries. */
+  cacheKey?: string;
 }
 
-async function credentialSignIn(project: ProjectId, credential: AuthCredential): Promise<SessionHandle> {
-  const { app, auth } = ensureApp(project);
+/** Create the SDK app+auth pair for a deployment (idempotent per project). */
+function ensureApp(project: ProjectId, routing: SessionRouting = {}): { app: FirebaseApp; auth: Auth } {
+  const appName = routing.authEmulatorHost ? `${project}-emulator` : project;
+  const existing = getApps().find((app) => app.name === appName);
+  const app = existing ?? initializeApp(FIREBASE_WEB_CONFIGS[project], appName);
+  const auth = getAuth(app);
+  if (routing.authEmulatorHost) {
+    // Idempotent: connected emulators reject a second connect with the same host.
+    connectAuthEmulator(auth, `http://${routing.authEmulatorHost}`, { disableWarnings: true });
+  }
+  return { app, auth };
+}
+
+async function credentialSignIn(project: ProjectId, credential: AuthCredential, routing: SessionRouting = {}): Promise<SessionHandle> {
+  const { app, auth } = ensureApp(project, routing);
   const userCred = await signInWithCredential(auth, credential);
   const user = userCred.user;
   return {
@@ -130,8 +144,8 @@ function googleCredential(tokens: GoogleTokens) {
 }
 
 /** Rotate the cached refresh token; throws ReauthRequiredError on dead grants. */
-async function signInFromCache(project: ProjectId): Promise<SessionHandle> {
-  const cached = await readTokenCache(project);
+async function signInFromCache(project: ProjectId, routing: SessionRouting = {}): Promise<SessionHandle> {
+  const cached = await readTokenCache(routing.cacheKey ?? project);
   if (!cached) throw new ReauthRequiredError();
   const { clientId, clientSecret } = clientCredentialsFor(project);
   let tokens: GoogleTokens;
@@ -142,22 +156,22 @@ async function signInFromCache(project: ProjectId): Promise<SessionHandle> {
     // (network outage, 5xx, client misconfig) keep it so the next launch
     // recovers silently.
     if (err instanceof GrantRejectedError) {
-      await clearTokenCache(project);
+      await clearTokenCache(routing.cacheKey ?? project);
       throw new ReauthRequiredError(err);
     }
     throw err;
   }
   if (tokens.refreshToken && tokens.refreshToken !== cached.refreshToken) {
-    await saveTokenCache(project, { refreshToken: tokens.refreshToken });
+    await saveTokenCache(routing.cacheKey ?? project, { refreshToken: tokens.refreshToken });
   }
-  return credentialSignIn(project, googleCredential(tokens));
+  return credentialSignIn(project, googleCredential(tokens), routing);
 }
 
 /**
  * Interactive browser consent (full-tab, PKCE, state-checked by the
  * loopback listener before any success page renders). Persists the cache.
  */
-export async function interactiveSignIn(project: ProjectId): Promise<SessionHandle> {
+export async function interactiveSignIn(project: ProjectId, routing: SessionRouting = {}): Promise<SessionHandle> {
   const { clientId, clientSecret } = clientCredentialsFor(project);
   const pkce = createPkcePair();
   const state = randomState();
@@ -181,9 +195,9 @@ export async function interactiveSignIn(project: ProjectId): Promise<SessionHand
       throw new Error('Google returned no refresh token; cannot cache a session (re-run sign-in to consent again)');
     }
     if (tokens.refreshToken) {
-      await saveTokenCache(project, { refreshToken: tokens.refreshToken });
+      await saveTokenCache(routing.cacheKey ?? project, { refreshToken: tokens.refreshToken });
     }
-    return await credentialSignIn(project, googleCredential(tokens));
+    return await credentialSignIn(project, googleCredential(tokens), routing);
   } finally {
     await pending.close();
   }
@@ -201,6 +215,7 @@ function randomState(): string {
 export async function signInWithEmailPassword(
   project: ProjectId,
   env: NodeJS.ProcessEnv = process.env,
+  routing: SessionRouting = {},
 ): Promise<SessionHandle> {
   if (project === PROJECT_PROD) throw new EmailPasswordRefusedError(project);
   const email = env[EMAIL_PASSWORD_ENV_EMAIL];
@@ -208,8 +223,10 @@ export async function signInWithEmailPassword(
   if (!email || !password) {
     throw new Error(`${EMAIL_PASSWORD_ENV_EMAIL} and ${EMAIL_PASSWORD_ENV_PASSWORD} must be set for QA email/password sign-in`);
   }
-  return credentialSignIn(project, EmailAuthProvider.credential(email, password));
+  return credentialSignIn(project, EmailAuthProvider.credential(email, password), routing);
 }
+
+
 
 /**
  * Establish a session: silent cache path first, interactive consent only on
@@ -219,13 +236,13 @@ export async function signInWithEmailPassword(
  */
 export async function establishSession(
   project: ProjectId,
-  opts: { headless?: boolean } = {},
+  opts: { headless?: boolean; routing?: SessionRouting } = {},
 ): Promise<SessionHandle> {
   try {
-    return await signInFromCache(project);
+    return await signInFromCache(project, opts.routing);
   } catch (err) {
     if (!(err instanceof ReauthRequiredError)) throw err;
     if (opts.headless) throw err;
-    return interactiveSignIn(project);
+    return interactiveSignIn(project, opts.routing);
   }
 }
