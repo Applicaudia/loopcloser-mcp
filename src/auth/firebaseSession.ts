@@ -1,0 +1,214 @@
+/**
+ * Firebase Auth session establishment (REQ-MCP-002).
+ *
+ * The server holds a real Firebase Auth user session (client SDK), so every
+ * Firestore read/write is enforced by functions/firestore.rules exactly as
+ * in the app. Admin SDK / service-account access is never used.
+ *
+ * Primary path: cached Google refresh token, rotated silently. Interactive
+ * path: browser OAuth loopback. QA-only fallback: email/password via
+ * EmailAuthProvider credential, refused outright when the target is prod.
+ */
+import {
+  getAuth,
+  GoogleAuthProvider,
+  EmailAuthProvider,
+  signInWithCredential,
+  type Auth,
+  type AuthCredential,
+  type User,
+} from 'firebase/auth';
+import { initializeApp, deleteApp, getApps, type FirebaseApp } from 'firebase/app';
+import { exec } from 'node:child_process';
+import { promisify } from 'node:util';
+import { randomBytes } from 'node:crypto';
+import { FIRESTORE_PROJECT_IDS, PROJECT_PROD, type ProjectId } from '../config.js';
+import { FIREBASE_WEB_CONFIGS, OAUTH_CLIENT_IDS, OAUTH_SCOPES } from '../deployment.js';
+import {
+  buildAuthorizeUrl,
+  createPkcePair,
+  exchangeCodeForTokens,
+  GrantRejectedError,
+  refreshTokens,
+  waitForLoopbackCode,
+  type GoogleTokens,
+} from './oauthLoopback.js';
+import { clearTokenCache, readTokenCache, saveTokenCache } from './tokenCache.js';
+
+const openBrowser = promisify(exec);
+
+export const EMAIL_PASSWORD_ENV_EMAIL = 'LOOPCLOSER_MCP_EMAIL';
+export const EMAIL_PASSWORD_ENV_PASSWORD = 'LOOPCLOSER_MCP_PASSWORD';
+
+export class ReauthRequiredError extends Error {
+  constructor(cause?: unknown) {
+    super('re-auth required: cached token missing or revoked');
+    this.name = 'ReauthRequiredError';
+    this.cause = cause;
+  }
+}
+
+export class OAuthClientMissingError extends Error {
+  constructor(project: ProjectId) {
+    super(`no Desktop OAuth client configured for ${FIRESTORE_PROJECT_IDS[project]}; sign in is unavailable`);
+    this.name = 'OAuthClientMissingError';
+  }
+}
+
+export class EmailPasswordRefusedError extends Error {
+  constructor(project: ProjectId) {
+    super(`email/password sign-in is refused for ${FIRESTORE_PROJECT_IDS[project]}: QA fallback only`);
+    this.name = 'EmailPasswordRefusedError';
+  }
+}
+
+export interface SessionHandle {
+  app: FirebaseApp;
+  auth: Auth;
+  user: User;
+  /** Firestore-ready id token; call again after token expiry. */
+  getIdToken(): Promise<string>;
+  uid: string;
+  close(): Promise<void>;
+}
+
+/** Open the consent URL in the default browser; fall back to printing it. */
+async function launchBrowser(authorizeUrl: string): Promise<void> {
+  // execFile-class semantics via exec is avoided on purpose: URL query
+  // strings must never pass through a shell (cmd.exe treats & as chaining).
+  const { execFile } = await import('node:child_process');
+  const run = promisify(execFile);
+  try {
+    if (process.platform === 'darwin') {
+      await run('open', [authorizeUrl]);
+    } else if (process.platform === 'win32') {
+      await run('rundll32', ['url.dll,FileProtocolHandler', authorizeUrl]);
+    } else {
+      await run('xdg-open', [authorizeUrl]);
+    }
+  } catch {
+    process.stderr.write(`Open this URL in a browser to sign in:\n${authorizeUrl}\n`);
+  }
+}
+
+/** Create the SDK app+auth pair for a deployment (idempotent per project). */
+function ensureApp(project: ProjectId): { app: FirebaseApp; auth: Auth } {
+  const existing = getApps().find((app) => app.name === project);
+  const app = existing ?? initializeApp(FIREBASE_WEB_CONFIGS[project], project);
+  return { app, auth: getAuth(app) };
+}
+
+async function credentialSignIn(project: ProjectId, credential: AuthCredential): Promise<SessionHandle> {
+  const { app, auth } = ensureApp(project);
+  const userCred = await signInWithCredential(auth, credential);
+  const user = userCred.user;
+  return {
+    app,
+    auth,
+    user,
+    uid: user.uid,
+    getIdToken: () => user.getIdToken(),
+    close: () => deleteApp(app),
+  };
+}
+
+function googleCredential(tokens: GoogleTokens) {
+  return GoogleAuthProvider.credential(tokens.idToken);
+}
+
+/** Rotate the cached refresh token; throws ReauthRequiredError on dead grants. */
+async function signInFromCache(project: ProjectId): Promise<SessionHandle> {
+  const cached = await readTokenCache(project);
+  if (!cached) throw new ReauthRequiredError();
+  const clientId = OAUTH_CLIENT_IDS[project];
+  if (!clientId) throw new OAuthClientMissingError(project);
+  let tokens: GoogleTokens;
+  try {
+    tokens = await refreshTokens({ clientId, refreshToken: cached.refreshToken });
+  } catch (err) {
+    // Only a dead grant justifies dropping the cache; transient failures
+    // (network outage, 5xx, client misconfig) keep it so the next launch
+    // recovers silently.
+    if (err instanceof GrantRejectedError) {
+      await clearTokenCache(project);
+      throw new ReauthRequiredError(err);
+    }
+    throw err;
+  }
+  if (tokens.refreshToken && tokens.refreshToken !== cached.refreshToken) {
+    await saveTokenCache(project, { refreshToken: tokens.refreshToken });
+  }
+  return credentialSignIn(project, googleCredential(tokens));
+}
+
+/**
+ * Interactive browser consent (full-tab, PKCE, state-checked by the
+ * loopback listener before any success page renders). Persists the cache.
+ */
+export async function interactiveSignIn(project: ProjectId): Promise<SessionHandle> {
+  const clientId = OAUTH_CLIENT_IDS[project];
+  if (!clientId) throw new OAuthClientMissingError(project);
+  const pkce = createPkcePair();
+  const state = randomState();
+  const pending = await waitForLoopbackCode(state);
+  const redirectUri = `http://127.0.0.1:${pending.port}`;
+  const authorizeUrl = buildAuthorizeUrl({ clientId, redirectUri, state, pkce, scopes: OAUTH_SCOPES });
+  void launchBrowser(authorizeUrl);
+  try {
+    const { code } = await pending.result;
+    const tokens = await exchangeCodeForTokens({
+      clientId,
+      code,
+      codeVerifier: pkce.verifier,
+      redirectUri,
+    });
+    if (!tokens.refreshToken && !(await readTokenCache(project))) {
+      throw new Error('Google returned no refresh token; cannot cache a session (re-run sign-in to consent again)');
+    }
+    if (tokens.refreshToken) {
+      await saveTokenCache(project, { refreshToken: tokens.refreshToken });
+    }
+    return await credentialSignIn(project, googleCredential(tokens));
+  } finally {
+    await pending.close();
+  }
+}
+
+function randomState(): string {
+  return randomBytes(16).toString('base64url');
+}
+
+/**
+ * QA-only email/password fallback via env credentials. Refused outright on
+ * prod (REQ-MCP-002: production does not present a password UI and the MCP
+ * server must not widen that surface).
+ */
+export async function signInWithEmailPassword(
+  project: ProjectId,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<SessionHandle> {
+  if (project === PROJECT_PROD) throw new EmailPasswordRefusedError(project);
+  const email = env[EMAIL_PASSWORD_ENV_EMAIL];
+  const password = env[EMAIL_PASSWORD_ENV_PASSWORD];
+  if (!email || !password) {
+    throw new Error(`${EMAIL_PASSWORD_ENV_EMAIL} and ${EMAIL_PASSWORD_ENV_PASSWORD} must be set for QA email/password sign-in`);
+  }
+  return credentialSignIn(project, EmailAuthProvider.credential(email, password));
+}
+
+/**
+ * Establish a session: silent cache path first, interactive consent on
+ * revocation/absence (unless headless mode forbids opening a browser).
+ */
+export async function establishSession(
+  project: ProjectId,
+  opts: { headless?: boolean } = {},
+): Promise<SessionHandle> {
+  try {
+    return await signInFromCache(project);
+  } catch (err) {
+    if (err instanceof OAuthClientMissingError || err instanceof EmailPasswordRefusedError) throw err;
+    if (opts.headless) throw err;
+    return interactiveSignIn(project);
+  }
+}

@@ -6,8 +6,6 @@
  * Targets are hard-allowlisted to the Firestore emulator and closedloop-qa:
  * closedloop-notes is refused outright before any probe runs.
  */
-import { AUDIT_TOOL_NAMES } from './tools.js';
-
 export const AUDIT_ALLOWED_PROJECTS = ['closedloop-qa', 'firestore-emulator'] as const;
 
 export function assertAuditTargetAllowed(projectId: string): void {
@@ -15,5 +13,3 @@ export function assertAuditTargetAllowed(projectId: string): void {
     throw new Error(`rules audit refused: ${projectId} is not an allowlisted audit target`);
   }
 }
-
-export const DEV_AUDIT_TOOLS = AUDIT_TOOL_NAMES;
