@@ -1,7 +1,5 @@
 /** REQ-MCP-007: full rules-audit catalog against the Firestore emulator. See docs/requirements.md. */
 import { spawn } from 'node:child_process';
-import { existsSync } from 'node:fs';
-import { join } from 'node:path';
 /**
  * SCN-MCP-007 integration leg: the FULL probe catalog runs against a real
  * Firestore emulator with functions/firestore.rules enforced, authenticated
@@ -148,12 +146,18 @@ maybeDescribe('rules audit against the Firestore emulator (rules enforced)', () 
   });
 });
 
-interface McpChild { child: ReturnType<typeof spawn>; request(id: number, method: string, params?: object): Promise<any>; close(): void }
+type McpMessage = { id?: unknown; result?: { content?: { text?: string }[]; tools?: { name: string }[] } };
+
+interface McpChild {
+  child: ReturnType<typeof spawn>;
+  request(id: number, method: string, params?: object): Promise<McpMessage>;
+  close(): void;
+}
 
 function spawnMcp(entry: string, env: NodeJS.ProcessEnv): McpChild {
   const child = spawn('node', [entry], { env, stdio: ['pipe', 'pipe', 'pipe'] });
   let buffer = '';
-  const pending = new Map<number, (message: any) => void>();
+  const pending = new Map<number, (message: McpMessage) => void>();
   child.stdout.on('data', (chunk: Buffer) => {
     buffer += chunk.toString('utf8');
     let index: number;
@@ -163,8 +167,8 @@ function spawnMcp(entry: string, env: NodeJS.ProcessEnv): McpChild {
       if (!line) continue;
       try {
         const message = JSON.parse(line);
-        if (message.id !== undefined && pending.has(message.id)) {
-          pending.get(message.id)!(message);
+        if (message.id !== undefined && pending.has(message.id as number)) {
+          pending.get(message.id as number)!(message);
           pending.delete(message.id);
         }
       } catch {
@@ -175,7 +179,7 @@ function spawnMcp(entry: string, env: NodeJS.ProcessEnv): McpChild {
   child.stderr.on('data', () => {});
   return {
     child,
-    request(id: number, method: string, params?: object): Promise<any> {
+    request(id: number, method: string, params?: object): Promise<McpMessage> {
       return new Promise((resolve, reject) => {
         pending.set(id, resolve);
         child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`);
@@ -190,7 +194,6 @@ function spawnMcp(entry: string, env: NodeJS.ProcessEnv): McpChild {
 
 // -- Entry-path smoke: the audit MCP server entry itself (finding: runProbes
 //    coverage alone masked a dead emulator sign-in path inside the entry). --
-const ENTRY_SMOKE = RUN_EMULATOR_TESTS && existsSync(join(process.cwd(), 'dist', 'audit-bin.js'));
 maybeDescribe('audit entry smoke (dist/audit-bin.js through real stdio)', () => {
   jest.setTimeout(TEST_TIMEOUT_MS);
 

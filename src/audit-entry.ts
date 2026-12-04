@@ -29,9 +29,6 @@ const AUDIT_SERVER_VERSION = '0.2.0';
 const EMULATOR_HOST_ENV = 'FIRESTORE_EMULATOR_HOST';
 /** Env var naming the Auth emulator host (required in emulator mode). */
 const AUTH_EMULATOR_HOST_ENV = 'FIREBASE_AUTH_EMULATOR_HOST';
-/** Env creds for the Auth-emulator sign-in (QA email/password, refused on prod). */
-const EMAIL_ENV = 'LOOPCLOSER_MCP_EMAIL';
-const PASSWORD_ENV = 'LOOPCLOSER_MCP_PASSWORD';
 /** Project id the emulator serves (single-project mode). */
 const EMULATOR_PROJECT_ENV = 'GCLOUD_PROJECT';
 const EMULATOR_PROJECT_DEFAULT = 'loopcloser-mcp-emulator';

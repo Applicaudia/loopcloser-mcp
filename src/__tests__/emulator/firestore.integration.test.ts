@@ -18,7 +18,6 @@ import {
   getAuth,
   signOut,
   type Auth,
-  type User,
 } from 'firebase/auth';
 import { getFirestore, initializeFirestore, terminate } from 'firebase/firestore';
 import {

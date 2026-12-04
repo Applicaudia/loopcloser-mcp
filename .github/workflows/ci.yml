@@ -1,0 +1,30 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  lint-typecheck-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run lint
+      - run: npx tsc --noEmit
+      - run: npm test
+      # The bundled-entry smoke (esbuild + MCP handshake) is part of build.
+      - run: npm run build
+      # Audit-free distributed bundle: the dev-only entry must never leak in.
+      - name: Audit-free distributed bundle
+        run: |
+          if grep -q "audit_run_probes" dist/bin.js; then
+            echo "dist/bin.js contains audit tooling; the distributed/audit separation is broken."
+            exit 1
+          fi

@@ -1,0 +1,34 @@
+# loopcloser-mcp repo hooks. Runs on clone via `npm install` (prepare script).
+commit-msg:
+  commands:
+    block-ai-attribution:
+      # AI attribution trailers are forbidden in this repo (same policy as the
+      # LoopCloser parent repo): commits are authored by the human who lands
+      # them.
+      run: |
+        msg="$(cat "{1}")"
+        pattern='(Co-Authored-By:|Generated with|Generated-by:|Assisted-By:|🤖)'
+        if printf '%s' "$msg" | grep -iE "$pattern"; then
+          echo "commit-msg blocked: AI attribution trailers are not allowed in loopcloser-mcp."
+          echo "Remove Co-Authored-By / Generated-with / Assisted-By lines and the robot emoji."
+          exit 1
+        fi
+    block-secrets:
+      # Cheap tripwire: the repo ships exactly one deliberate credential class
+      # (the installed-app OAuth client secret in src/deployment.ts, public by
+      # Google's model). Anything else matching these patterns must not enter
+      # git history.
+      run: |
+        msg="$(cat "{1}")"
+        if printf '%s' "$msg" | grep -E 'BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY|GOCSPX-' | grep -v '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'; then
+          echo "commit-msg blocked: possible credential in commit message."
+          exit 1
+        fi
+pre-push:
+  commands:
+    checks:
+      # Push gate: the same checks CI runs, kept local-first.
+      run: |
+        npx eslint src scripts
+        npx tsc --noEmit
+        CI=true npx jest --testPathPattern '/src/__tests__/(?!emulator/)'
