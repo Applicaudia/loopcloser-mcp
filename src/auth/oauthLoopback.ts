@@ -57,8 +57,6 @@ export function buildAuthorizeUrl(args: {
 
 export interface LoopbackResult {
   code: string;
-  /** The state value echoed by Google; already verified against the sent state. */
-  state: string;
 }
 
 interface PendingResult {
@@ -115,6 +113,14 @@ export function waitForLoopbackCode(expectedState: string, timeoutMs = OAUTH_CON
     const error = url.searchParams.get('error');
     const code = url.searchParams.get('code');
     const state = url.searchParams.get('state') ?? '';
+    if (state !== expectedState) {
+      // Mismatched state (CSRF, probe, or prefetched noise): never settle
+      // the pending sign-in and never show a success page. Google error
+      // redirects carry the state too (RFC 6749 4.1.2.1), so the check
+      // guards the error branch before its message is trusted.
+      res.writeHead(404).end();
+      return;
+    }
     if (error) {
       res.writeHead(400, { 'Content-Type': 'text/html' });
       res.end(FAIL_PAGE);
@@ -126,16 +132,9 @@ export function waitForLoopbackCode(expectedState: string, timeoutMs = OAUTH_CON
       res.writeHead(404).end();
       return;
     }
-    if (state !== expectedState) {
-      // Possible CSRF: fail loudly, never show a success page.
-      res.writeHead(400, { 'Content-Type': 'text/html' });
-      res.end(FAIL_PAGE);
-      rejectResult(new Error('OAuth state mismatch: possible CSRF; aborting sign-in'));
-      return;
-    }
     res.writeHead(200, { 'Content-Type': 'text/html' });
     res.end(CLOSE_PAGE);
-    resolveResult({ code, state });
+    resolveResult({ code });
   });
   return new Promise((resolve, reject) => {
     server.on('error', reject);

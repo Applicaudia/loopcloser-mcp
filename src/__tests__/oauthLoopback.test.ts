@@ -52,16 +52,25 @@ describe('loopback listener (CSRF + robustness)', () => {
     await pending.close();
   }, 15000);
 
-  it('rejects with a state mismatch error and a failure page', async () => {
+  it('treats a state mismatch as a stray probe: 404, never settles, never a success page', async () => {
+    const { waitForLoopbackCode } = await import('../auth/oauthLoopback.js');
+    const pending = await waitForLoopbackCode('right');
+    const res = await fetch(`http://127.0.0.1:${pending.port}/?code=x&state=evil`);
+    expect(res.status).toBe(404);
+    expect(await Promise.race([pending.result.then(() => 'settled'), Promise.resolve('pending')])).toBe('pending');
+    await pending.close();
+  }, 15000);
+
+  it('rejects on a state-matched OAuth error from Google', async () => {
     const { waitForLoopbackCode } = await import('../auth/oauthLoopback.js');
     const pending = await waitForLoopbackCode('right');
     // Attach the rejection expectation first: the listener rejects during the
     // callback, before the fetch promise resolves in the test body.
-    const mismatch = expect(pending.result).rejects.toThrow('state mismatch');
-    const res = await fetch(`http://127.0.0.1:${pending.port}/?code=x&state=evil`);
+    const denial = expect(pending.result).rejects.toThrow('OAuth error: access_denied');
+    const res = await fetch(`http://127.0.0.1:${pending.port}/?error=access_denied&state=right`);
     expect(res.status).toBe(400);
     expect(await res.text()).toContain('failed');
-    await mismatch;
+    await denial;
     await pending.close();
   }, 15000);
 

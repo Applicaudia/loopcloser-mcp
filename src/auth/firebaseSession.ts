@@ -19,7 +19,7 @@ import {
   type User,
 } from 'firebase/auth';
 import { initializeApp, deleteApp, getApps, type FirebaseApp } from 'firebase/app';
-import { exec } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { randomBytes } from 'node:crypto';
 import { FIRESTORE_PROJECT_IDS, PROJECT_PROD, type ProjectId } from '../config.js';
@@ -35,7 +35,7 @@ import {
 } from './oauthLoopback.js';
 import { clearTokenCache, readTokenCache, saveTokenCache } from './tokenCache.js';
 
-const openBrowser = promisify(exec);
+const run = promisify(execFile);
 
 export const EMAIL_PASSWORD_ENV_EMAIL = 'LOOPCLOSER_MCP_EMAIL';
 export const EMAIL_PASSWORD_ENV_PASSWORD = 'LOOPCLOSER_MCP_PASSWORD';
@@ -74,10 +74,8 @@ export interface SessionHandle {
 
 /** Open the consent URL in the default browser; fall back to printing it. */
 async function launchBrowser(authorizeUrl: string): Promise<void> {
-  // execFile-class semantics via exec is avoided on purpose: URL query
-  // strings must never pass through a shell (cmd.exe treats & as chaining).
-  const { execFile } = await import('node:child_process');
-  const run = promisify(execFile);
+  // execFile only: URL query strings must never pass through a shell
+  // (cmd.exe treats & as chaining).
   try {
     if (process.platform === 'darwin') {
       await run('open', [authorizeUrl]);
@@ -197,8 +195,10 @@ export async function signInWithEmailPassword(
 }
 
 /**
- * Establish a session: silent cache path first, interactive consent on
- * revocation/absence (unless headless mode forbids opening a browser).
+ * Establish a session: silent cache path first, interactive consent only on
+ * a missing or revoked cache entry (ReauthRequiredError). Transient errors
+ * (network outage, 5xx) propagate: the cache was deliberately preserved and
+ * the next call recovers without a browser.
  */
 export async function establishSession(
   project: ProjectId,
@@ -207,7 +207,7 @@ export async function establishSession(
   try {
     return await signInFromCache(project);
   } catch (err) {
-    if (err instanceof OAuthClientMissingError || err instanceof EmailPasswordRefusedError) throw err;
+    if (!(err instanceof ReauthRequiredError)) throw err;
     if (opts.headless) throw err;
     return interactiveSignIn(project);
   }
