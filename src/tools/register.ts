@@ -12,11 +12,12 @@ import { z } from 'zod';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { establishSession, type SessionHandle } from '../auth/firebaseSession.js';
 import type { ProjectId } from '../config.js';
-import { MEMBER_TEAM_IDS_MAX, NOTEBOOK_SHORT_FIELD_MAX, NOTEBOOK_TEXT_FIELD_MAX, REVIEW_RATING_MAX, REVIEW_RATING_MIN_FLOOR, REVIEW_TEMPLATE_QUESTIONS_MAX } from '../loopcloser/records.js';
+import { MEMBER_TEAM_IDS_MAX, NOTEBOOK_SHORT_FIELD_MAX, NOTEBOOK_TEXT_FIELD_MAX, REVIEW_RATING_MAX, REVIEW_RATING_MIN_FLOOR, REVIEW_TARGET_MAX, REVIEWER_TARGET_MIN, REVIEW_TEMPLATE_QUESTIONS_MAX } from '../loopcloser/records.js';
 import { notebookDocPath } from '../loopcloser/paths.js';
 import { firestoreStore, resolveNotebookContext, type NotebookContext, type NotebookStore } from '../loopcloser/store.js';
 import { getPerson, listRoster, setTeam } from './rosterTools.js';
 import { createQuestionSet, getQuestionSet, listQuestionSets, updateQuestionSet } from './questionSetTools.js';
+import { assignReviewers, createCycle, getCycle, getCycleProgress, listAssignments, listCycles, setCycleScope } from './cycleTools.js';
 
 export interface ToolDeps {
   project: ProjectId;
@@ -105,6 +106,22 @@ export function registerTools(server: McpServer, deps: ToolDeps): void {
     getStore().then(({ store, ctx }) => getQuestionSet(store, ctx, args.templateId)).then(jsonResult).catch(errorResult)
   );
 
+  server.tool('list_cycles', 'List 360 review cycles with id, name, state, reviewer target', () =>
+    getStore().then(({ store, ctx }) => listCycles(store, ctx)).then(jsonResult).catch(errorResult)
+  );
+
+  server.tool('get_cycle', 'Get one 360 review cycle: scope (reviewer target, team reviewer rules, question set mappings), state, overrides', { cycleId: z.string().min(1) }, (args) =>
+    getStore().then(({ store, ctx }) => getCycle(store, ctx, args.cycleId)).then(jsonResult).catch(errorResult)
+  );
+
+  server.tool('list_assignments', "List a 360 cycle's reviewer->reviewee assignments with delivery and response state", { cycleId: z.string().min(1) }, (args) =>
+    getStore().then(({ store, ctx }) => listAssignments(store, ctx, args.cycleId)).then(jsonResult).catch(errorResult)
+  );
+
+  server.tool('get_cycle_progress', 'Derived 360 cycle progress: assignment delivery/response tallies, per-reviewer bundle mirrors, recorded responses', { cycleId: z.string().min(1) }, (args) =>
+    getStore().then(({ store, ctx }) => getCycleProgress(store, ctx, args.cycleId)).then(jsonResult).catch(errorResult)
+  );
+
   if (!deps.mutationsEnabled) return;
 
   server.tool(
@@ -125,6 +142,44 @@ export function registerTools(server: McpServer, deps: ToolDeps): void {
     },
     (args) =>
       withStoreForMutation(getStore, (store, ctx) => createQuestionSet(store, ctx, args)).then(jsonResult).catch(errorResult)
+  );
+
+  server.tool(
+    'create_cycle',
+    'Create a 360 review cycle in draft state (name required; optional reviewer target and default question set id)',
+    {
+      name: z.string().min(1).max(NOTEBOOK_SHORT_FIELD_MAX),
+      reviewerTarget: z.number().int().min(REVIEWER_TARGET_MIN).max(REVIEW_TARGET_MAX).optional(),
+      defaultQuestionSetId: z.string().min(1).optional(),
+    },
+    (args) =>
+      withStoreForMutation(getStore, (store, ctx) => createCycle(store, ctx, args)).then(jsonResult).catch(errorResult)
+  );
+
+  server.tool(
+    'set_cycle_scope',
+    'Set 360 draft-cycle scope: reviewer target, team-to-team reviewer rules, role question set mappings, default question set; draft cycles only',
+    {
+      cycleId: z.string().min(1),
+      reviewerTarget: z.number().int().min(REVIEWER_TARGET_MIN).max(REVIEW_TARGET_MAX).optional(),
+      teamReviewerRules: z.record(z.string().min(1), z.array(z.string().min(1))).optional(),
+      roleQuestionSetMappings: z.record(z.string().min(1), z.string().min(1)).optional(),
+      defaultQuestionSetId: z.string().min(1).optional(),
+    },
+    (args) =>
+      withStoreForMutation(getStore, (store, ctx) => setCycleScope(store, ctx, args)).then(jsonResult).catch(errorResult)
+  );
+
+  server.tool(
+    'assign_reviewers',
+    'Write manual locked reviewer->reviewee pairs on a 360 DRAFT cycle (they survive the app re-solve; the solver itself stays in the app). Question snapshot comes from templateId or the cycle default',
+    {
+      cycleId: z.string().min(1),
+      pairs: z.array(z.object({ reviewerMemberId: z.string().min(1), revieweeMemberId: z.string().min(1) })).min(1).max(400),
+      templateId: z.string().min(1).optional(),
+    },
+    (args) =>
+      withStoreForMutation(getStore, (store, ctx) => assignReviewers(store, ctx, args)).then(jsonResult).catch(errorResult)
   );
 
   server.tool(

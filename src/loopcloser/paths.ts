@@ -26,3 +26,19 @@ export function teamsPath(uid: string, generationId: string): string {
 export function reviewTemplatesPath(uid: string, generationId: string): string {
   return `${generationPath(uid, generationId)}/reviewTemplates`;
 }
+
+export function reviewCyclesPath(uid: string, generationId: string): string {
+  return `${generationPath(uid, generationId)}/reviewCycles`;
+}
+
+export function reviewAssignmentsPath(uid: string, generationId: string, cycleId: string): string {
+  return `${reviewCyclesPath(uid, generationId)}/${cycleId}/assignments`;
+}
+
+export function reviewBundleMirrorsPath(uid: string, generationId: string, cycleId: string): string {
+  return `${reviewCyclesPath(uid, generationId)}/${cycleId}/bundles`;
+}
+
+export function reviewResponsesPath(uid: string, generationId: string, cycleId: string): string {
+  return `${reviewCyclesPath(uid, generationId)}/${cycleId}/responses`;
+}

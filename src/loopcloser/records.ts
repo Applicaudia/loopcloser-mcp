@@ -84,3 +84,59 @@ export interface ReviewTemplateRecord {
   createdAt: number;
   updatedAt: number;
 }
+
+export type ReviewCycleState = 'draft' | 'launched' | 'collecting' | 'closed' | 'archived';
+export type AssignmentDeliveryState = 'not-sent' | 'sent' | 'cancelled' | 'reissued';
+export type AssignmentResponseState = 'not-started' | 'in-progress' | 'complete';
+export type AssignmentOrigin = 'manual' | 'suggested';
+
+/** Per-reviewee candidate override on the cycle (include/exclude reviewer ids). */
+export interface ReviewCycleOverride {
+  revieweeId: string;
+  includeReviewerIds?: string[];
+  excludeReviewerIds?: string[];
+}
+
+export interface ReviewCycleRecord {
+  id: string;
+  name: string;
+  /** LEGACY ONLY: named policies are retired; never the source of new config. */
+  policyId?: string;
+  state: ReviewCycleState;
+  /** Per-reviewee reviewer target (integer 1..REVIEW_TARGET_MAX). */
+  reviewerTarget?: number;
+  /** Map of reviewee team id -> team ids allowed to review its members. */
+  teamReviewerRules?: Record<string, string[]>;
+  /** Map of canonical role key -> referenced template id. */
+  roleQuestionSetMappings?: Record<string, string>;
+  /** Fallback question set id for unmapped roles. */
+  defaultQuestionSetId?: string;
+  revieweeOverrides: ReviewCycleOverride[];
+  launchedAt?: number;
+  closedAt?: number;
+  dueDate?: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface ReviewAssignmentRecord {
+  id: string;
+  cycleId: string;
+  reviewerMemberId: string;
+  revieweeMemberId: string;
+  /** Manager lock: locked assignments survive re-solve while the cycle is draft. */
+  locked: boolean;
+  /** Manual pairs (matrix taps) survive re-solve like locks. */
+  origin?: AssignmentOrigin;
+  delivery: AssignmentDeliveryState;
+  response: AssignmentResponseState;
+  /** Snapshot of the questions for this assignment, editable until launch. */
+  questions: ReviewQuestion[];
+  sentAt?: number;
+  completedAt?: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export const REVIEWER_TARGET_MIN = 1;
+export const REVIEW_TARGET_MAX = 20;

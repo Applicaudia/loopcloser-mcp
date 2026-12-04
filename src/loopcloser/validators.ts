@@ -13,10 +13,14 @@ import {
   MEMBER_TEAM_IDS_MAX,
   NOTEBOOK_SHORT_FIELD_MAX,
   NOTEBOOK_TEXT_FIELD_MAX,
+  REVIEW_TARGET_MAX,
+  REVIEWER_TARGET_MIN,
   REVIEW_RATING_MAX,
   REVIEW_RATING_MIN_FLOOR,
   REVIEW_TEMPLATE_QUESTIONS_MAX,
   type MemberRecord,
+  type ReviewAssignmentRecord,
+  type ReviewCycleRecord,
   type ReviewQuestion,
   type ReviewTemplateRecord,
 } from './records.js';
@@ -151,4 +155,95 @@ export function normalizeMemberTeamFields(
     return { teamId: undefined, teamIds: undefined };
   }
   return { teamId: teamIds[0], teamIds: [...teamIds] };
+}
+
+/** Rules-mirrored key allowlist for reviewCycles (upstream REVIEW360_ALLOWED_KEYS.reviewCycles). */
+export const CYCLE_ALLOWED_KEYS = ['id', 'name', 'policyId', 'state', 'reviewerTarget', 'teamReviewerRules', 'roleQuestionSetMappings', 'defaultQuestionSetId', 'revieweeOverrides', 'launchedAt', 'closedAt', 'dueDate', 'reminderCadence', 'autoCloseAtDue', 'remindersSent', 'lastReminderAt', 'createdAt', 'updatedAt'] as const;
+
+/** Rules-mirrored key allowlist for assignments (upstream REVIEW360_ALLOWED_KEYS.assignments). */
+export const ASSIGNMENT_ALLOWED_KEYS = ['id', 'cycleId', 'reviewerMemberId', 'revieweeMemberId', 'locked', 'origin', 'delivery', 'response', 'questions', 'manualFeedback', 'sentAt', 'completedAt', 'createdAt', 'updatedAt'] as const;
+
+const CYCLE_STATES: ReviewCycleRecord['state'][] = ['draft', 'launched', 'collecting', 'closed', 'archived'];
+const DELIVERY_STATES: ReviewAssignmentRecord['delivery'][] = ['not-sent', 'sent', 'cancelled', 'reissued'];
+const RESPONSE_STATES: ReviewAssignmentRecord['response'][] = ['not-started', 'in-progress', 'complete'];
+const ASSIGNMENT_ORIGINS: NonNullable<ReviewAssignmentRecord['origin']>[] = ['manual', 'suggested'];
+
+function requireShortString(value: unknown, label: string): string {
+  requires(typeof value === 'string' && value.trim().length > 0, `${label} must be a non-empty string`);
+  requires((value as string).length <= NOTEBOOK_SHORT_FIELD_MAX, `${label} exceeds the short-field cap`);
+  return (value as string).trim();
+}
+
+function requireFiniteEpoch(value: number | undefined, label: string): void {
+  requires(value === undefined || Number.isFinite(value), `${label} must be epoch milliseconds when present`);
+}
+
+export function validateReviewCycleRecord(record: ReviewCycleRecord): ReviewCycleRecord {
+  for (const key of Object.keys(record)) {
+    requires((CYCLE_ALLOWED_KEYS as readonly string[]).includes(key), `unknown reviewCycles key: ${key}`);
+  }
+  const id = requireShortString(record.id, 'cycle id');
+  requireSafeId(id, 'cycle id');
+  const name = requireShortString(record.name, 'cycle name');
+  requires(
+    record.policyId === undefined || (typeof record.policyId === 'string' && record.policyId.trim().length > 0),
+    'cycle policyId must be a non-empty string when present'
+  );
+  requires(
+    record.reviewerTarget === undefined ||
+      (Number.isInteger(record.reviewerTarget) &&
+        record.reviewerTarget >= REVIEWER_TARGET_MIN &&
+        record.reviewerTarget <= REVIEW_TARGET_MAX),
+    `reviewerTarget must be an integer between ${REVIEWER_TARGET_MIN} and ${REVIEW_TARGET_MAX} when present`
+  );
+  if (record.teamReviewerRules !== undefined) {
+    requires(typeof record.teamReviewerRules === 'object', 'teamReviewerRules must be an object when present');
+    for (const [revieweeTeam, reviewerTeams] of Object.entries(record.teamReviewerRules)) {
+      requireShortString(revieweeTeam, 'teamReviewerRules key');
+      requires(Array.isArray(reviewerTeams), `teamReviewerRules[${revieweeTeam}] must be a string array`);
+      for (const teamId of reviewerTeams) {
+        requireShortString(teamId, `teamReviewerRules[${revieweeTeam}] entry`);
+      }
+    }
+  }
+  if (record.roleQuestionSetMappings !== undefined) {
+    requires(typeof record.roleQuestionSetMappings === 'object', 'roleQuestionSetMappings must be an object when present');
+    for (const [role, templateId] of Object.entries(record.roleQuestionSetMappings)) {
+      requireShortString(role, 'roleQuestionSetMappings key');
+      requireShortString(templateId, `roleQuestionSetMappings[${role}]`);
+    }
+  }
+  requires(
+    record.defaultQuestionSetId === undefined ||
+      (typeof record.defaultQuestionSetId === 'string' && record.defaultQuestionSetId.trim().length > 0),
+    'defaultQuestionSetId must be a non-empty string when present'
+  );
+  requires(CYCLE_STATES.includes(record.state), 'cycle state is invalid');
+  requireFiniteEpoch(record.launchedAt, 'launchedAt');
+  requireFiniteEpoch(record.closedAt, 'closedAt');
+  requires(record.dueDate === undefined || (Number.isFinite(record.dueDate) && record.dueDate > 0), 'dueDate must be a positive epoch-milliseconds number when present');
+  requires(Array.isArray(record.revieweeOverrides), 'revieweeOverrides must be an array');
+  requires(Number.isFinite(record.createdAt), 'createdAt must be epoch milliseconds');
+  requires(Number.isFinite(record.updatedAt), 'updatedAt must be epoch milliseconds');
+  return omitUndefined({ ...record, id, name });
+}
+
+export function validateReviewAssignmentRecord(record: ReviewAssignmentRecord): ReviewAssignmentRecord {
+  for (const key of Object.keys(record)) {
+    requires((ASSIGNMENT_ALLOWED_KEYS as readonly string[]).includes(key), `unknown assignments key: ${key}`);
+  }
+  requireSafeId(record.id, 'assignment id');
+  requireShortString(record.cycleId, 'assignment cycleId');
+  requireSafeId(record.reviewerMemberId, 'assignment reviewerMemberId');
+  requireSafeId(record.revieweeMemberId, 'assignment revieweeMemberId');
+  requires(typeof record.locked === 'boolean', 'assignment locked must be a boolean');
+  requires(record.origin === undefined || ASSIGNMENT_ORIGINS.includes(record.origin), 'assignment origin must be manual or suggested when present');
+  requires(DELIVERY_STATES.includes(record.delivery), 'assignment delivery is invalid');
+  requires(RESPONSE_STATES.includes(record.response), 'assignment response is invalid');
+  requires(Array.isArray(record.questions) && record.questions.length > 0, 'assignment questions snapshot must be a non-empty array');
+  requireFiniteEpoch(record.sentAt, 'sentAt');
+  requireFiniteEpoch(record.completedAt, 'completedAt');
+  requires(Number.isFinite(record.createdAt), 'createdAt must be epoch milliseconds');
+  requires(Number.isFinite(record.updatedAt), 'updatedAt must be epoch milliseconds');
+  return omitUndefined(record);
 }

@@ -1,0 +1,251 @@
+/** REQ-MCP-006: Cycle tools and derived progress. See docs/requirements.md. */
+/**
+ * Cycle tools (REQ-MCP-006): reads (list_cycles, get_cycle, list_assignments,
+ * get_cycle_progress) always available; draft-cycle mutations
+ * (create_cycle, set_cycle_scope, assign_reviewers) behind the writes flag.
+ *
+ * Server-only boundaries are respected: responses/ and bundles/ are read
+ * only, cycle launch/dispatch stays in-app or via existing callables. The
+ * allocation solver stays app-side: assign_reviewers writes manual locked
+ * pairs (they survive re-solve per the app's own semantics); it never
+ * re-implements the solver.
+ */
+import { randomBytes } from 'node:crypto';
+import { McpValidationError, requireSafeId, requires, validateReviewAssignmentRecord, validateReviewCycleRecord, validateReviewTemplateRecord } from '../loopcloser/validators.js';
+import type { ReviewAssignmentRecord, ReviewCycleRecord, ReviewQuestion, ReviewTemplateRecord } from '../loopcloser/records.js';
+import type { NotebookStore, NotebookContext } from '../loopcloser/store.js';
+import { reviewAssignmentsPath, reviewBundleMirrorsPath, reviewCyclesPath, reviewResponsesPath, reviewTemplatesPath } from '../loopcloser/paths.js';
+
+function cyclePath(ctx: NotebookContext, cycleId: string): string {
+  return `${reviewCyclesPath(ctx.uid, ctx.generationId)}/${cycleId}`;
+}
+
+export interface CycleSummary {
+  id: string;
+  name: string;
+  state: ReviewCycleRecord['state'];
+  reviewerTarget?: number;
+  assignmentCounts?: { total: number; sent: number; complete: number };
+}
+
+export async function listCycles(store: NotebookStore, ctx: NotebookContext): Promise<CycleSummary[]> {
+  const cycles = await store.listDocs<ReviewCycleRecord>(reviewCyclesPath(ctx.uid, ctx.generationId));
+  return cycles
+    .map((cycle) => ({
+      id: cycle.id,
+      name: cycle.name,
+      state: cycle.state,
+      reviewerTarget: cycle.reviewerTarget,
+    }))
+    .sort((a, b) => b.id.localeCompare(a.id));
+}
+
+export async function getCycle(store: NotebookStore, ctx: NotebookContext, cycleId: string): Promise<ReviewCycleRecord> {
+  requireSafeId(cycleId, 'cycleId');
+  const cycle = await store.getDoc<ReviewCycleRecord>(cyclePath(ctx, cycleId));
+  if (!cycle) throw new McpValidationError(`no review cycle found with id ${cycleId}`);
+  return cycle;
+}
+
+export interface AssignmentSummary {
+  id: string;
+  reviewerMemberId: string;
+  revieweeMemberId: string;
+  delivery: ReviewAssignmentRecord['delivery'];
+  response: ReviewAssignmentRecord['response'];
+  locked: boolean;
+  origin?: ReviewAssignmentRecord['origin'];
+}
+
+export async function listAssignments(store: NotebookStore, ctx: NotebookContext, cycleId: string): Promise<AssignmentSummary[]> {
+  await getCycle(store, ctx, cycleId);
+  const assignments = await store.listDocs<ReviewAssignmentRecord>(reviewAssignmentsPath(ctx.uid, ctx.generationId, cycleId));
+  return assignments
+    .map((assignment) => ({
+      id: assignment.id,
+      reviewerMemberId: assignment.reviewerMemberId,
+      revieweeMemberId: assignment.revieweeMemberId,
+      delivery: assignment.delivery,
+      response: assignment.response,
+      locked: assignment.locked,
+      origin: assignment.origin,
+    }))
+    .sort((a, b) => a.reviewerMemberId.localeCompare(b.reviewerMemberId) || a.revieweeMemberId.localeCompare(b.revieweeMemberId));
+}
+
+export interface CycleProgress {
+  cycleId: string;
+  state: ReviewCycleRecord['state'];
+  assignments: {
+    total: number;
+    byDelivery: Record<string, number>;
+    byResponse: Record<string, number>;
+  };
+  /** Owner-readable bundle mirrors: per-reviewer delivery projection. */
+  bundles: { reviewerMemberId: string; emailStatus?: string; state?: string }[];
+  /** Raw submissions are server-owned writes; the owner can read them. */
+  responsesRecorded: number;
+}
+
+export async function getCycleProgress(store: NotebookStore, ctx: NotebookContext, cycleId: string): Promise<CycleProgress> {
+  const cycle = await getCycle(store, ctx, cycleId);
+  const [assignments, bundles, responses] = await Promise.all([
+    store.listDocs<ReviewAssignmentRecord>(reviewAssignmentsPath(ctx.uid, ctx.generationId, cycleId)),
+    store.listDocs<{ reviewerMemberId: string; emailStatus?: string; state?: string }>(reviewBundleMirrorsPath(ctx.uid, ctx.generationId, cycleId)),
+    store.listDocs<unknown>(reviewResponsesPath(ctx.uid, ctx.generationId, cycleId)),
+  ]);
+  const byDelivery: Record<string, number> = {};
+  const byResponse: Record<string, number> = {};
+  for (const assignment of assignments) {
+    byDelivery[assignment.delivery] = (byDelivery[assignment.delivery] ?? 0) + 1;
+    byResponse[assignment.response] = (byResponse[assignment.response] ?? 0) + 1;
+  }
+  return {
+    cycleId,
+    state: cycle.state,
+    assignments: { total: assignments.length, byDelivery, byResponse },
+    bundles: bundles
+      .map((bundle) => ({ reviewerMemberId: bundle.reviewerMemberId, emailStatus: bundle.emailStatus, state: bundle.state }))
+      .sort((a, b) => a.reviewerMemberId.localeCompare(b.reviewerMemberId)),
+    responsesRecorded: responses.length,
+  };
+}
+
+export interface CreateCycleArgs {
+  name: string;
+  reviewerTarget?: number;
+  defaultQuestionSetId?: string;
+}
+
+export async function createCycle(store: NotebookStore, ctx: NotebookContext, args: CreateCycleArgs): Promise<ReviewCycleRecord> {
+  const now = Date.now();
+  const candidate = validateReviewCycleRecord({
+    id: `cycle_${now}_${randomBytes(4).toString('hex')}`,
+    name: args.name,
+    state: 'draft',
+    ...(args.reviewerTarget !== undefined ? { reviewerTarget: args.reviewerTarget } : {}),
+    ...(args.defaultQuestionSetId !== undefined ? { defaultQuestionSetId: args.defaultQuestionSetId } : {}),
+    revieweeOverrides: [],
+    createdAt: now,
+    updatedAt: now,
+  });
+  if (candidate.defaultQuestionSetId !== undefined) {
+    await requireTemplateExists(store, ctx, candidate.defaultQuestionSetId);
+  }
+  await store.setDoc(cyclePath(ctx, candidate.id), candidate);
+  return candidate;
+}
+
+export interface SetCycleScopeArgs {
+  cycleId: string;
+  reviewerTarget?: number;
+  teamReviewerRules?: Record<string, string[]>;
+  roleQuestionSetMappings?: Record<string, string>;
+  defaultQuestionSetId?: string;
+}
+
+/** Draft-only scope mutation: launched cycles are configured in-app. */
+export async function setCycleScope(store: NotebookStore, ctx: NotebookContext, args: SetCycleScopeArgs): Promise<ReviewCycleRecord> {
+  const existing = await getCycle(store, ctx, args.cycleId);
+  requires(existing.state === 'draft', 'set_cycle_scope only works on draft cycles; launched cycles are configured in the app');
+  requires(
+    args.reviewerTarget !== undefined || args.teamReviewerRules !== undefined ||
+      args.roleQuestionSetMappings !== undefined || args.defaultQuestionSetId !== undefined,
+    'nothing to update: pass reviewerTarget, teamReviewerRules, roleQuestionSetMappings, or defaultQuestionSetId'
+  );
+  for (const templateId of Object.values(args.roleQuestionSetMappings ?? {})) {
+    await requireTemplateExists(store, ctx, templateId);
+  }
+  if (args.defaultQuestionSetId !== undefined) {
+    await requireTemplateExists(store, ctx, args.defaultQuestionSetId);
+  }
+  const candidate = validateReviewCycleRecord({
+    ...existing,
+    ...(args.reviewerTarget !== undefined ? { reviewerTarget: args.reviewerTarget } : {}),
+    ...(args.teamReviewerRules !== undefined ? { teamReviewerRules: args.teamReviewerRules } : {}),
+    ...(args.roleQuestionSetMappings !== undefined ? { roleQuestionSetMappings: args.roleQuestionSetMappings } : {}),
+    ...(args.defaultQuestionSetId !== undefined ? { defaultQuestionSetId: args.defaultQuestionSetId } : {}),
+    updatedAt: Date.now(),
+  });
+  const patch: Record<string, unknown> = { updatedAt: candidate.updatedAt };
+  if (args.reviewerTarget !== undefined) patch.reviewerTarget = candidate.reviewerTarget;
+  if (args.teamReviewerRules !== undefined) patch.teamReviewerRules = candidate.teamReviewerRules;
+  if (args.roleQuestionSetMappings !== undefined) patch.roleQuestionSetMappings = candidate.roleQuestionSetMappings;
+  if (args.defaultQuestionSetId !== undefined) patch.defaultQuestionSetId = candidate.defaultQuestionSetId;
+  await store.updateFields(cyclePath(ctx, args.cycleId), patch);
+  return candidate;
+}
+
+async function requireTemplateExists(store: NotebookStore, ctx: NotebookContext, templateId: string): Promise<ReviewTemplateRecord> {
+  const template = await store.getDoc<ReviewTemplateRecord>(`${reviewTemplatesPath(ctx.uid, ctx.generationId)}/${templateId}`);
+  if (!template) throw new McpValidationError(`no question set found with id ${templateId}`);
+  return template;
+}
+
+export interface AssignReviewersPair {
+  reviewerMemberId: string;
+  revieweeMemberId: string;
+}
+
+export interface AssignReviewersArgs {
+  cycleId: string;
+  pairs: AssignReviewersPair[];
+  /** Question snapshot source; falls back to the cycle's defaultQuestionSetId. */
+  templateId?: string;
+}
+
+/**
+ * Write manual reviewer->reviewee pairs as locked assignments on a DRAFT
+ * cycle. Locked manual pairs survive the app's re-solve; the allocation
+ * solver itself stays app-side. Questions snapshot from the referenced
+ * template, exactly as the app does at assignment creation.
+ */
+export async function assignReviewers(store: NotebookStore, ctx: NotebookContext, args: AssignReviewersArgs): Promise<{ created: AssignmentSummary[] }> {
+  const cycle = await getCycle(store, ctx, args.cycleId);
+  requires(cycle.state === 'draft', 'assign_reviewers only works on draft cycles; launched cycles are managed in the app');
+  requires(Array.isArray(args.pairs) && args.pairs.length > 0, 'pairs must be a non-empty array');
+  const snapshotSourceId = args.templateId ?? cycle.defaultQuestionSetId;
+  requires(snapshotSourceId !== undefined, 'no question snapshot source: pass templateId or set the cycle defaultQuestionSetId first');
+  const template = await requireTemplateExists(store, ctx, snapshotSourceId!);
+  const questions: ReviewQuestion[] = validateReviewTemplateRecord(template).questions;
+  requires(questions.length > 0, `question set ${template.id} has no questions to snapshot`);
+
+  const existing = await store.listDocs<ReviewAssignmentRecord>(reviewAssignmentsPath(ctx.uid, ctx.generationId, args.cycleId));
+  const existingPairs = new Set(existing.map((assignment) => `${assignment.reviewerMemberId}->${assignment.revieweeMemberId}`));
+  const now = Date.now();
+  const created: ReviewAssignmentRecord[] = [];
+  for (const pair of args.pairs) {
+    requireSafeId(pair.reviewerMemberId, 'pair reviewerMemberId');
+    requireSafeId(pair.revieweeMemberId, 'pair revieweeMemberId');
+    const pairKey = `${pair.reviewerMemberId}->${pair.revieweeMemberId}`;
+    requires(!existingPairs.has(pairKey), `assignment already exists for ${pairKey}`);
+    existingPairs.add(pairKey);
+    created.push(validateReviewAssignmentRecord({
+      id: `asg_${now}_${randomBytes(4).toString('hex')}_${created.length}`,
+      cycleId: cycle.id,
+      reviewerMemberId: pair.reviewerMemberId,
+      revieweeMemberId: pair.revieweeMemberId,
+      locked: true,
+      origin: 'manual',
+      delivery: 'not-sent',
+      response: 'not-started',
+      questions,
+      createdAt: now,
+      updatedAt: now,
+    }));
+  }
+  for (const record of created) {
+    await store.setDoc(`${reviewAssignmentsPath(ctx.uid, ctx.generationId, args.cycleId)}/${record.id}`, record);
+  }
+  return {
+    created: created.map((record) => ({
+      id: record.id,
+      reviewerMemberId: record.reviewerMemberId,
+      revieweeMemberId: record.revieweeMemberId,
+      delivery: record.delivery,
+      response: record.response,
+      locked: record.locked,
+      origin: record.origin,
+    })),
+  };
+}
