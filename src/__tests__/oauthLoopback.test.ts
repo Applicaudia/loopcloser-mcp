@@ -1,3 +1,4 @@
+/** REQ-MCP-002: Rule-respecting Firebase session via OAuth loopback. See docs/requirements.md. */
 /** OAuth loopback flow unit pins (SCN-MCP-001 interactive leg groundwork). */
 import { buildAuthorizeUrl, createPkcePair, exchangeCodeForTokens, GOOGLE_TOKEN_ENDPOINT, GrantRejectedError, refreshTokens } from '../auth/oauthLoopback.js';
 import { OAUTH_CLIENT_IDS, OAUTH_SCOPES } from '../deployment.js';

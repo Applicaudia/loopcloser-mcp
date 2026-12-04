@@ -1,3 +1,4 @@
+/** REQ-MCP-002: Rule-respecting Firebase session via OAuth loopback. See docs/requirements.md. */
 /**
  * Auth cache + guard contract (SCN-MCP-001, SCN-MCP-002, SCN-MCP-009).
  *

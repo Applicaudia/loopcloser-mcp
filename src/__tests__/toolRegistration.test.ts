@@ -1,11 +1,41 @@
-/** SCN-MCP-006: distributed entry exposes no audit probe tools. */
-import { createServer, SERVER_VERSION } from '../index.js';
-import { AUDIT_TOOL_NAMES, DISTRIBUTED_TOOL_NAMES, HEALTH_TOOL_NAME } from '../tools.js';
+/** SCN-MCP-006: distributed entry exposes no audit probe tools; gating contract. */
+import { createServer } from '../index.js';
+import { AUDIT_TOOL_NAMES, DISTRIBUTED_TOOL_NAMES, HEALTH_TOOL_NAME, MUTATION_TOOL_NAMES, READ_ONLY_TOOL_NAMES } from '../tools.js';
 import { assertAuditTargetAllowed, AUDIT_ALLOWED_PROJECTS } from '../audit-entry.js';
+import { registerTools, type ToolDeps } from '../tools/register.js';
+import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+
+interface RegisteredTool { name: string }
+
+function recordingServer(): McpServer & { registered: RegisteredTool[] } {
+  const registered: RegisteredTool[] = [];
+  const server = {
+    tool: (name: string) => {
+      registered.push({ name });
+    },
+  } as unknown as McpServer;
+  return Object.assign(server, { registered });
+}
+
+const deps = (mutationsEnabled: boolean): ToolDeps => ({
+  project: 'prod',
+  mutationsEnabled,
+  buildStore: async () => {
+    throw new Error('not called during registration');
+  },
+});
 
 describe('tool registration contract', () => {
-  it('distributed tool list contains the health tool', () => {
-    expect(DISTRIBUTED_TOOL_NAMES).toContain(HEALTH_TOOL_NAME);
+  it('read-only tools always include health and the query surface', () => {
+    expect(READ_ONLY_TOOL_NAMES).toContain(HEALTH_TOOL_NAME);
+    expect(READ_ONLY_TOOL_NAMES).toContain('list_roster');
+    expect(READ_ONLY_TOOL_NAMES).toContain('list_question_sets');
+  });
+
+  it('mutation tools stay in their own gated list', () => {
+    expect(MUTATION_TOOL_NAMES).toContain('set_team');
+    expect(MUTATION_TOOL_NAMES).toContain('create_question_set');
+    expect(MUTATION_TOOL_NAMES).toContain('update_question_set');
   });
 
   it('distributed tool list never contains audit probes (REQ-MCP-001)', () => {
@@ -14,10 +44,30 @@ describe('tool registration contract', () => {
     }
   });
 
-  it('the built server registers health and exposes the audit separation', async () => {
-    const server = createServer({});
-    expect(server).toBeDefined();
-    expect(SERVER_VERSION).toBeTruthy();
+  it('registers only read-only tools when mutations are disabled', () => {
+    const server = recordingServer();
+    registerTools(server, deps(false));
+    const names = server.registered.map((t) => t.name);
+    // health lives on the server entry itself, not registerTools.
+    for (const readOnly of READ_ONLY_TOOL_NAMES.filter((t) => t !== HEALTH_TOOL_NAME)) {
+      expect(names).toContain(readOnly);
+    }
+    for (const mutation of MUTATION_TOOL_NAMES) {
+      expect(names).not.toContain(mutation);
+    }
+  });
+
+  it('registers mutation tools when writes are enabled', () => {
+    const server = recordingServer();
+    registerTools(server, deps(true));
+    const names = server.registered.map((t) => t.name);
+    for (const mutation of MUTATION_TOOL_NAMES) {
+      expect(names).toContain(mutation);
+    }
+  });
+
+  it('the built server registers health and exposes the audit separation', () => {
+    expect(createServer({})).toBeDefined();
   });
 });
 

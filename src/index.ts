@@ -1,17 +1,18 @@
 /**
  * LoopCloser MCP server: distributed stdio entry point.
  *
- * REQ-MCP-001: registers only the distributed tool set (read-only by
- * default; mutation tools gated by LOOPCLOSER_MCP_ENABLE_WRITES). The
- * dev-only rules-audit entry lives in src/audit-entry.ts and is never
- * reachable from this file.
+ * REQ-MCP-001: registers the distributed tool set (read-only by default;
+ * mutation tools gated by LOOPCLOSER_MCP_ENABLE_WRITES). The dev-only
+ * rules-audit entry lives in src/audit-entry.ts and is never reachable from
+ * this file.
  */
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { resolveProject, writesEnabled } from './config.js';
-import { DISTRIBUTED_TOOL_NAMES, HEALTH_TOOL_NAME } from './tools.js';
+import { DISTRIBUTED_TOOL_NAMES, HEALTH_TOOL_NAME, READ_ONLY_TOOL_NAMES } from './tools.js';
+import { registerTools } from './tools/register.js';
 
-export const SERVER_VERSION = '0.1.0';
+export const SERVER_VERSION = '0.2.0';
 
 export function createServer(env: NodeJS.ProcessEnv = process.env): McpServer {
   const server = new McpServer(
@@ -29,10 +30,12 @@ export function createServer(env: NodeJS.ProcessEnv = process.env): McpServer {
         version: SERVER_VERSION,
         project,
         mutationsEnabled: mutations,
-        tools: [...DISTRIBUTED_TOOL_NAMES],
+        tools: mutations ? [...DISTRIBUTED_TOOL_NAMES] : [...READ_ONLY_TOOL_NAMES],
       }),
     }],
   }));
+
+  registerTools(server, { project, mutationsEnabled: mutations });
 
   return server;
 }
