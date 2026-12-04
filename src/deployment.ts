@@ -54,7 +54,7 @@ export const OAUTH_CLIENT_IDS: Partial<Record<ProjectId, string>> = {
  * installed-app practice.
  */
 export const OAUTH_CLIENT_SECRETS: Partial<Record<ProjectId, string>> = {
-  [PROJECT_PROD]: 'PLACEHOLDER_PENDING_CONSOLE',
+  [PROJECT_PROD]: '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',
 };
 
 /** Identity scopes only, matching the product's Google sign-in policy. */
