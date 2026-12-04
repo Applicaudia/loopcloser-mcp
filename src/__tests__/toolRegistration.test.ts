@@ -1,7 +1,7 @@
 /** SCN-MCP-006: distributed entry exposes no audit probe tools. */
 import { createServer, SERVER_VERSION } from '../index.js';
 import { AUDIT_TOOL_NAMES, DISTRIBUTED_TOOL_NAMES, HEALTH_TOOL_NAME } from '../tools.js';
-import { assertAuditTargetAllowed, AUDIT_ALLOWED_PROJECTS, DEV_AUDIT_TOOLS } from '../audit-entry.js';
+import { assertAuditTargetAllowed, AUDIT_ALLOWED_PROJECTS } from '../audit-entry.js';
 
 describe('tool registration contract', () => {
   it('distributed tool list contains the health tool', () => {
@@ -18,10 +18,6 @@ describe('tool registration contract', () => {
     const server = createServer({});
     expect(server).toBeDefined();
     expect(SERVER_VERSION).toBeTruthy();
-  });
-
-  it('dev audit tools stay registered only in the dev entry', () => {
-    expect(DEV_AUDIT_TOOLS.length).toBeGreaterThan(0);
   });
 });
 

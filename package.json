@@ -1,6 +1,7 @@
 {
   "name": "loopcloser-mcp",
   "version": "0.1.0",
+  "license": "MIT",
   "private": true,
   "description": "LoopCloser MCP server: rule-respecting Firestore access (roster, 360 question sets, review cycles) for AI agents",
   "type": "module",
