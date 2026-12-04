@@ -3,7 +3,7 @@ import { fakeStore, TEST_CTX } from './fakeStore.js';
 import { assignReviewers, createCycle, getCycle, getCycleProgress, listAssignments, listCycles, setCycleScope } from '../tools/cycleTools.js';
 import { McpValidationError } from '../loopcloser/validators.js';
 import type { ReviewAssignmentRecord, ReviewCycleRecord, ReviewTemplateRecord } from '../loopcloser/records.js';
-import { reviewAssignmentsPath, reviewCyclesPath, reviewResponsesPath, reviewTemplatesPath } from '../loopcloser/paths.js';
+import { membersPath, reviewAssignmentsPath, reviewCyclesPath, reviewResponsesPath, reviewTemplatesPath, teamsPath } from '../loopcloser/paths.js';
 
 const cycle = (overrides: Partial<ReviewCycleRecord> & { id: string }): ReviewCycleRecord => ({
   name: 'Cycle',
@@ -19,9 +19,28 @@ const template = (id: string): ReviewTemplateRecord => ({
   name: 'Set',
   origin: 'base',
   questions: [{ id: 'q1', prompt: 'Impact?', kind: 'rating', ratingMax: 4 }],
+  approvedAt: 1,
   createdAt: 1,
   updatedAt: 1,
 });
+
+const member = (id: string, overrides: Record<string, unknown> = {}) => ({
+  id,
+  name: id,
+  lifecycle: 'active',
+  createdAt: 1,
+  updatedAt: 1,
+  ...overrides,
+});
+
+const memberSeed = () => {
+  const base = membersPath(TEST_CTX.uid, TEST_CTX.generationId);
+  return {
+    [`${base}/r1`]: member('r1'),
+    [`${base}/r2`]: member('r2'),
+    [`${base}/e1`]: member('e1', { role: 'Engineer' }),
+  };
+};
 
 describe('cycle reads', () => {
   it('lists cycles newest-id first and gets one by id', async () => {
@@ -89,8 +108,12 @@ describe('create_cycle', () => {
 describe('set_cycle_scope', () => {
   it('patches scope fields on a draft cycle', async () => {
     const path = `${reviewCyclesPath(TEST_CTX.uid, TEST_CTX.generationId)}/c1`;
+    const teamBase = teamsPath(TEST_CTX.uid, TEST_CTX.generationId);
     const store = fakeStore({
       [path]: cycle({ id: 'c1' }),
+      ...memberSeed(),
+      [`${teamBase}/t1`]: { id: 't1', name: 'Platform', createdAt: 1, updatedAt: 1 },
+      [`${teamBase}/t2`]: { id: 't2', name: 'Apps', createdAt: 1, updatedAt: 1 },
       [`${reviewTemplatesPath(TEST_CTX.uid, TEST_CTX.generationId)}/tpl_1`]: template('tpl_1'),
     });
     const updated = await setCycleScope(store, TEST_CTX, {
@@ -124,6 +147,7 @@ describe('assign_reviewers', () => {
     const assignments = reviewAssignmentsPath(TEST_CTX.uid, TEST_CTX.generationId, 'c1');
     const store = fakeStore({
       [`${reviewCyclesPath(TEST_CTX.uid, TEST_CTX.generationId)}/c1`]: cycle({ id: 'c1', defaultQuestionSetId: 'tpl_1' }),
+      ...memberSeed(),
       [`${reviewTemplatesPath(TEST_CTX.uid, TEST_CTX.generationId)}/tpl_1`]: template('tpl_1'),
     });
     return { store, assignments };
@@ -161,7 +185,7 @@ describe('assign_reviewers', () => {
     await expect(
       assignReviewers(launched, TEST_CTX, { cycleId: 'c1', pairs: [{ reviewerMemberId: 'r1', revieweeMemberId: 'e1' }] })
     ).rejects.toThrow('draft cycles');
-    const noSnapshot = fakeStore({ [`${base}/c1`]: cycle({ id: 'c1' }) });
+    const noSnapshot = fakeStore({ [`${base}/c1`]: cycle({ id: 'c1' }), ...memberSeed() });
     await expect(
       assignReviewers(noSnapshot, TEST_CTX, { cycleId: 'c1', pairs: [{ reviewerMemberId: 'r1', revieweeMemberId: 'e1' }] })
     ).rejects.toThrow('no question snapshot source');
@@ -172,5 +196,44 @@ describe('assign_reviewers', () => {
     await expect(
       assignReviewers(store, TEST_CTX, { cycleId: 'c1', pairs: [{ reviewerMemberId: 'r1/x', revieweeMemberId: 'e1' }] })
     ).rejects.toThrow('path separators');
+  });
+
+  it('refuses self-reviews, unknown members, and flag-ineligible members', async () => {
+    const { store } = setup();
+    await expect(
+      assignReviewers(store, TEST_CTX, { cycleId: 'c1', pairs: [{ reviewerMemberId: 'e1', revieweeMemberId: 'e1' }] })
+    ).rejects.toThrow('self-review refused');
+    await expect(
+      assignReviewers(store, TEST_CTX, { cycleId: 'c1', pairs: [{ reviewerMemberId: 'ghost', revieweeMemberId: 'e1' }] })
+    ).rejects.toThrow('no person found');
+    const base = membersPath(TEST_CTX.uid, TEST_CTX.generationId);
+    await store.setDoc(`${base}/r3`, member('r3', { mayBeReviewer: false }));
+    await expect(
+      assignReviewers(store, TEST_CTX, { cycleId: 'c1', pairs: [{ reviewerMemberId: 'r3', revieweeMemberId: 'e1' }] })
+    ).rejects.toThrow('not eligible');
+  });
+
+  it('resolves the snapshot from roleQuestionSetMappings by reviewee role', async () => {
+    const { store, assignments } = setup();
+    const base = reviewCyclesPath(TEST_CTX.uid, TEST_CTX.generationId);
+    await store.setDoc(`${base}/c1`, cycle({ id: 'c1', roleQuestionSetMappings: { engineer: 'tpl_1' } }));
+    const result = await assignReviewers(store, TEST_CTX, { cycleId: 'c1', pairs: [{ reviewerMemberId: 'r1', revieweeMemberId: 'e1' }] });
+    expect(result.created).toHaveLength(1);
+    const written = (store.dump())[`${assignments}/${result.created[0]!.id}`] as ReviewAssignmentRecord;
+    expect(written.questions[0]!.id).toBe('q1');
+  });
+
+  it('refuses an unapproved snapshot template', async () => {
+    const base = reviewCyclesPath(TEST_CTX.uid, TEST_CTX.generationId);
+    const templates = reviewTemplatesPath(TEST_CTX.uid, TEST_CTX.generationId);
+    const unapproved = { ...template('tpl_2'), approvedAt: undefined };
+    const store = fakeStore({
+      [`${base}/c1`]: cycle({ id: 'c1', defaultQuestionSetId: 'tpl_2' }),
+      ...memberSeed(),
+      [`${templates}/tpl_2`]: unapproved,
+    });
+    await expect(
+      assignReviewers(store, TEST_CTX, { cycleId: 'c1', pairs: [{ reviewerMemberId: 'r1', revieweeMemberId: 'e1' }] })
+    ).rejects.toThrow('not approved yet');
   });
 });

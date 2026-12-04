@@ -179,6 +179,7 @@ function requireFiniteEpoch(value: number | undefined, label: string): void {
 }
 
 export function validateReviewCycleRecord(record: ReviewCycleRecord): ReviewCycleRecord {
+  record = { ...record };
   for (const key of Object.keys(record)) {
     requires((CYCLE_ALLOWED_KEYS as readonly string[]).includes(key), `unknown reviewCycles key: ${key}`);
   }
@@ -197,27 +198,34 @@ export function validateReviewCycleRecord(record: ReviewCycleRecord): ReviewCycl
     `reviewerTarget must be an integer between ${REVIEWER_TARGET_MIN} and ${REVIEW_TARGET_MAX} when present`
   );
   if (record.teamReviewerRules !== undefined) {
-    requires(typeof record.teamReviewerRules === 'object', 'teamReviewerRules must be an object when present');
-    for (const [revieweeTeam, reviewerTeams] of Object.entries(record.teamReviewerRules)) {
-      requireShortString(revieweeTeam, 'teamReviewerRules key');
-      requires(Array.isArray(reviewerTeams), `teamReviewerRules[${revieweeTeam}] must be a string array`);
-      for (const teamId of reviewerTeams) {
-        requireShortString(teamId, `teamReviewerRules[${revieweeTeam}] entry`);
-      }
+    if (typeof record.teamReviewerRules !== 'object' || record.teamReviewerRules === null || Array.isArray(record.teamReviewerRules)) {
+      throw new McpValidationError('teamReviewerRules must be a plain object when present');
     }
+    const rules: Record<string, string[]> = {};
+    for (const [revieweeTeam, reviewerTeams] of Object.entries(record.teamReviewerRules)) {
+      const key = requireShortString(revieweeTeam, 'teamReviewerRules key');
+      requires(Array.isArray(reviewerTeams), `teamReviewerRules[${key}] must be a string array`);
+      rules[key] = reviewerTeams.map((teamId) => requireShortString(teamId, `teamReviewerRules[${key}] entry`));
+    }
+    record = { ...record, teamReviewerRules: rules };
   }
   if (record.roleQuestionSetMappings !== undefined) {
-    requires(typeof record.roleQuestionSetMappings === 'object', 'roleQuestionSetMappings must be an object when present');
-    for (const [role, templateId] of Object.entries(record.roleQuestionSetMappings)) {
-      requireShortString(role, 'roleQuestionSetMappings key');
-      requireShortString(templateId, `roleQuestionSetMappings[${role}]`);
+    if (typeof record.roleQuestionSetMappings !== 'object' || record.roleQuestionSetMappings === null || Array.isArray(record.roleQuestionSetMappings)) {
+      throw new McpValidationError('roleQuestionSetMappings must be a plain object when present');
     }
+    const mappings: Record<string, string> = {};
+    for (const [role, templateId] of Object.entries(record.roleQuestionSetMappings)) {
+      const key = requireShortString(role, 'roleQuestionSetMappings key');
+      mappings[key] = requireSafeId(requireShortString(templateId, `roleQuestionSetMappings[${key}]`), 'roleQuestionSetMappings template id');
+    }
+    record = { ...record, roleQuestionSetMappings: mappings };
   }
-  requires(
-    record.defaultQuestionSetId === undefined ||
-      (typeof record.defaultQuestionSetId === 'string' && record.defaultQuestionSetId.trim().length > 0),
-    'defaultQuestionSetId must be a non-empty string when present'
-  );
+  if (record.defaultQuestionSetId !== undefined) {
+    record = {
+      ...record,
+      defaultQuestionSetId: requireSafeId(requireShortString(record.defaultQuestionSetId, 'defaultQuestionSetId'), 'defaultQuestionSetId'),
+    };
+  }
   requires(CYCLE_STATES.includes(record.state), 'cycle state is invalid');
   requireFiniteEpoch(record.launchedAt, 'launchedAt');
   requireFiniteEpoch(record.closedAt, 'closedAt');
@@ -233,7 +241,7 @@ export function validateReviewAssignmentRecord(record: ReviewAssignmentRecord): 
     requires((ASSIGNMENT_ALLOWED_KEYS as readonly string[]).includes(key), `unknown assignments key: ${key}`);
   }
   requireSafeId(record.id, 'assignment id');
-  requireShortString(record.cycleId, 'assignment cycleId');
+  requireSafeId(requireShortString(record.cycleId, 'assignment cycleId'), 'assignment cycleId');
   requireSafeId(record.reviewerMemberId, 'assignment reviewerMemberId');
   requireSafeId(record.revieweeMemberId, 'assignment revieweeMemberId');
   requires(typeof record.locked === 'boolean', 'assignment locked must be a boolean');
@@ -241,6 +249,7 @@ export function validateReviewAssignmentRecord(record: ReviewAssignmentRecord): 
   requires(DELIVERY_STATES.includes(record.delivery), 'assignment delivery is invalid');
   requires(RESPONSE_STATES.includes(record.response), 'assignment response is invalid');
   requires(Array.isArray(record.questions) && record.questions.length > 0, 'assignment questions snapshot must be a non-empty array');
+  record = { ...record, questions: normalizeQuestions(record.questions) };
   requireFiniteEpoch(record.sentAt, 'sentAt');
   requireFiniteEpoch(record.completedAt, 'completedAt');
   requires(Number.isFinite(record.createdAt), 'createdAt must be epoch milliseconds');

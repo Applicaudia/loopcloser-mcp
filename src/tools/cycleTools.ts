@@ -12,9 +12,9 @@
  */
 import { randomBytes } from 'node:crypto';
 import { McpValidationError, requireSafeId, requires, validateReviewAssignmentRecord, validateReviewCycleRecord, validateReviewTemplateRecord } from '../loopcloser/validators.js';
-import type { ReviewAssignmentRecord, ReviewCycleRecord, ReviewQuestion, ReviewTemplateRecord } from '../loopcloser/records.js';
+import type { MemberRecord, ReviewAssignmentRecord, ReviewCycleRecord, ReviewQuestion, ReviewTemplateRecord, TeamRecord } from '../loopcloser/records.js';
 import type { NotebookStore, NotebookContext } from '../loopcloser/store.js';
-import { reviewAssignmentsPath, reviewBundleMirrorsPath, reviewCyclesPath, reviewResponsesPath, reviewTemplatesPath } from '../loopcloser/paths.js';
+import { membersPath, reviewAssignmentsPath, reviewBundleMirrorsPath, reviewCyclesPath, reviewResponsesPath, reviewTemplatesPath, teamsPath } from '../loopcloser/paths.js';
 
 function cyclePath(ctx: NotebookContext, cycleId: string): string {
   return `${reviewCyclesPath(ctx.uid, ctx.generationId)}/${cycleId}`;
@@ -25,7 +25,6 @@ export interface CycleSummary {
   name: string;
   state: ReviewCycleRecord['state'];
   reviewerTarget?: number;
-  assignmentCounts?: { total: number; sent: number; complete: number };
 }
 
 export async function listCycles(store: NotebookStore, ctx: NotebookContext): Promise<CycleSummary[]> {
@@ -37,7 +36,7 @@ export async function listCycles(store: NotebookStore, ctx: NotebookContext): Pr
       state: cycle.state,
       reviewerTarget: cycle.reviewerTarget,
     }))
-    .sort((a, b) => b.id.localeCompare(a.id));
+    .sort((a, b) => (b.id.localeCompare(a.id)));
 }
 
 export async function getCycle(store: NotebookStore, ctx: NotebookContext, cycleId: string): Promise<ReviewCycleRecord> {
@@ -153,12 +152,7 @@ export async function setCycleScope(store: NotebookStore, ctx: NotebookContext, 
       args.roleQuestionSetMappings !== undefined || args.defaultQuestionSetId !== undefined,
     'nothing to update: pass reviewerTarget, teamReviewerRules, roleQuestionSetMappings, or defaultQuestionSetId'
   );
-  for (const templateId of Object.values(args.roleQuestionSetMappings ?? {})) {
-    await requireTemplateExists(store, ctx, templateId);
-  }
-  if (args.defaultQuestionSetId !== undefined) {
-    await requireTemplateExists(store, ctx, args.defaultQuestionSetId);
-  }
+  // Cheap local validation before any store traffic.
   const candidate = validateReviewCycleRecord({
     ...existing,
     ...(args.reviewerTarget !== undefined ? { reviewerTarget: args.reviewerTarget } : {}),
@@ -167,6 +161,21 @@ export async function setCycleScope(store: NotebookStore, ctx: NotebookContext, 
     ...(args.defaultQuestionSetId !== undefined ? { defaultQuestionSetId: args.defaultQuestionSetId } : {}),
     updatedAt: Date.now(),
   });
+  // Referential checks after cheap validation, before the write.
+  for (const templateId of Object.values(args.roleQuestionSetMappings ?? {})) {
+    await requireApprovedTemplate(store, ctx, templateId);
+  }
+  if (args.defaultQuestionSetId !== undefined) {
+    await requireApprovedTemplate(store, ctx, args.defaultQuestionSetId);
+  }
+  const teams = await store.listDocs<TeamRecord>(teamsPath(ctx.uid, ctx.generationId));
+  const knownTeamIds = new Set(teams.map((team) => team.id));
+  for (const [revieweeTeam, reviewerTeams] of Object.entries(args.teamReviewerRules ?? {})) {
+    requires(knownTeamIds.has(revieweeTeam), `unknown team id ${revieweeTeam} in teamReviewerRules keys`);
+    for (const reviewerTeam of reviewerTeams) {
+      requires(knownTeamIds.has(reviewerTeam), `unknown team id ${reviewerTeam} in teamReviewerRules[${revieweeTeam}]`);
+    }
+  }
   const patch: Record<string, unknown> = { updatedAt: candidate.updatedAt };
   if (args.reviewerTarget !== undefined) patch.reviewerTarget = candidate.reviewerTarget;
   if (args.teamReviewerRules !== undefined) patch.teamReviewerRules = candidate.teamReviewerRules;
@@ -177,10 +186,26 @@ export async function setCycleScope(store: NotebookStore, ctx: NotebookContext, 
 }
 
 async function requireTemplateExists(store: NotebookStore, ctx: NotebookContext, templateId: string): Promise<ReviewTemplateRecord> {
+  requireSafeId(templateId, 'templateId');
   const template = await store.getDoc<ReviewTemplateRecord>(`${reviewTemplatesPath(ctx.uid, ctx.generationId)}/${templateId}`);
   if (!template) throw new McpValidationError(`no question set found with id ${templateId}`);
   return template;
 }
+
+/** Question snapshots reference the template content: only approved sets are reusable. */
+async function requireApprovedTemplate(store: NotebookStore, ctx: NotebookContext, templateId: string): Promise<ReviewTemplateRecord> {
+  const template = await requireTemplateExists(store, ctx, templateId);
+  requires(template.approvedAt !== undefined, `question set ${templateId} is not approved yet; approve it first (question sets are reusable only after approval)`);
+  return template;
+}
+
+/** Ported canonicalRoleKey (trim + case-fold; unassigned roles share one key). */
+function canonicalRoleKey(role?: string): string {
+  const trimmed = role?.trim().toLowerCase();
+  return trimmed !== undefined && trimmed.length > 0 ? trimmed : UNASSIGNED_ROLE_KEY;
+}
+
+const UNASSIGNED_ROLE_KEY = 'unassigned';
 
 export interface AssignReviewersPair {
   reviewerMemberId: string;
@@ -204,22 +229,43 @@ export async function assignReviewers(store: NotebookStore, ctx: NotebookContext
   const cycle = await getCycle(store, ctx, args.cycleId);
   requires(cycle.state === 'draft', 'assign_reviewers only works on draft cycles; launched cycles are managed in the app');
   requires(Array.isArray(args.pairs) && args.pairs.length > 0, 'pairs must be a non-empty array');
-  const snapshotSourceId = args.templateId ?? cycle.defaultQuestionSetId;
-  requires(snapshotSourceId !== undefined, 'no question snapshot source: pass templateId or set the cycle defaultQuestionSetId first');
-  const template = await requireTemplateExists(store, ctx, snapshotSourceId!);
-  const questions: ReviewQuestion[] = validateReviewTemplateRecord(template).questions;
-  requires(questions.length > 0, `question set ${template.id} has no questions to snapshot`);
+  // Eligibility + referential integrity: members must exist, must not be
+  // purged tombstones, must not review themselves, and must carry the
+  // participation flags (absent means true, per the shared schema).
+  const members = await store.listDocs<MemberRecord>(membersPath(ctx.uid, ctx.generationId));
+  const memberById = new Map(members.map((member) => [member.id, member]));
+  const eligible = (id: string, flag: 'mayBeReviewer' | 'mayBeReviewee', label: string): void => {
+    const member = memberById.get(id);
+    if (!member) throw new McpValidationError(`no person found with id ${id} (${label}); use list_roster ids`);
+    requires(member.lifecycle !== 'purged', `person ${id} is a deleted tombstone (${label})`);
+    requires(member[flag] ?? true, `person ${id} is not eligible as ${label} (${flag} is false)`);
+  };
+  for (const pair of args.pairs) {
+    requireSafeId(pair.reviewerMemberId, 'pair reviewerMemberId');
+    requireSafeId(pair.revieweeMemberId, 'pair revieweeMemberId');
+    requires(pair.reviewerMemberId !== pair.revieweeMemberId, `self-review refused: ${pair.reviewerMemberId} cannot review themselves`);
+    eligible(pair.reviewerMemberId, 'mayBeReviewer', 'a reviewer');
+    eligible(pair.revieweeMemberId, 'mayBeReviewee', 'a reviewee');
+  }
 
   const existing = await store.listDocs<ReviewAssignmentRecord>(reviewAssignmentsPath(ctx.uid, ctx.generationId, args.cycleId));
   const existingPairs = new Set(existing.map((assignment) => `${assignment.reviewerMemberId}->${assignment.revieweeMemberId}`));
   const now = Date.now();
   const created: ReviewAssignmentRecord[] = [];
   for (const pair of args.pairs) {
-    requireSafeId(pair.reviewerMemberId, 'pair reviewerMemberId');
-    requireSafeId(pair.revieweeMemberId, 'pair revieweeMemberId');
     const pairKey = `${pair.reviewerMemberId}->${pair.revieweeMemberId}`;
     requires(!existingPairs.has(pairKey), `assignment already exists for ${pairKey}`);
     existingPairs.add(pairKey);
+    // Question snapshot resolution mirrors the app: explicit templateId
+    // wins, else the reviewee's role mapping, else the cycle default.
+    const revieweeRole = memberById.get(pair.revieweeMemberId)?.role;
+    const snapshotSourceId = args.templateId
+      ?? cycle.roleQuestionSetMappings?.[canonicalRoleKey(revieweeRole)]
+      ?? cycle.defaultQuestionSetId;
+    requires(snapshotSourceId !== undefined, `no question snapshot source for reviewee ${pair.revieweeMemberId}: pass templateId, map their role via set_cycle_scope, or set defaultQuestionSetId`);
+    const template = await requireApprovedTemplate(store, ctx, snapshotSourceId!);
+    const questions: ReviewQuestion[] = validateReviewTemplateRecord(template).questions;
+    requires(questions.length > 0, `question set ${template.id} has no questions to snapshot`);
     created.push(validateReviewAssignmentRecord({
       id: `asg_${now}_${randomBytes(4).toString('hex')}_${created.length}`,
       cycleId: cycle.id,
@@ -234,9 +280,11 @@ export async function assignReviewers(store: NotebookStore, ctx: NotebookContext
       updatedAt: now,
     }));
   }
-  for (const record of created) {
-    await store.setDoc(`${reviewAssignmentsPath(ctx.uid, ctx.generationId, args.cycleId)}/${record.id}`, record);
-  }
+  // Atomic batched write: no partial assignment sets on failure.
+  await store.batchSet(created.map((record) => ({
+    path: `${reviewAssignmentsPath(ctx.uid, ctx.generationId, args.cycleId)}/${record.id}`,
+    data: record,
+  })));
   return {
     created: created.map((record) => ({
       id: record.id,

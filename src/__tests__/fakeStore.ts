@@ -41,6 +41,9 @@ export function fakeStore(
       }
       docs.set(path, next as object);
     },
+    async batchSet(entries: { path: string; data: object }[]): Promise<void> {
+      for (const entry of entries) docs.set(entry.path, { ...(entry.data as object) });
+    },
     dump: () => Object.fromEntries(docs.entries()),
   };
 }

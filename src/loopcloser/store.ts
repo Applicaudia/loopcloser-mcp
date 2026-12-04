@@ -10,7 +10,7 @@
  * createQuestionSet replaces whole-doc (with a collision-resistant id).
  */
 import { getFirestore, type Firestore } from 'firebase/firestore';
-import { collection, deleteField, doc, getDoc, getDocs, setDoc, updateDoc } from 'firebase/firestore';
+import { collection, deleteField, doc, getDoc, getDocs, setDoc, updateDoc, writeBatch } from 'firebase/firestore';
 import type { SessionHandle } from '../auth/firebaseSession.js';
 import { notebookDocPath } from './paths.js';
 
@@ -26,6 +26,11 @@ export interface NotebookStore {
    * Fails when the document does not exist (Firestore updateDoc contract).
    */
   updateFields(path: string, fields: Record<string, unknown>): Promise<void>;
+  /**
+   * Atomic batched create-or-replace; the whole batch commits or nothing
+   * does (chunked at Firestore's 500-op batch limit).
+   */
+  batchSet(docs: { path: string; data: object }[]): Promise<void>;
 }
 
 /** Doc paths have an even segment count; collection paths are odd. */
@@ -58,6 +63,17 @@ export function firestoreStore(session: SessionHandle, firestore?: Firestore): N
     async updateFields(path: string, fields: Record<string, unknown>): Promise<void> {
       validatePath(path, 'doc');
       await updateDoc(doc(db, path), fields);
+    },
+    async batchSet(docs: { path: string; data: object }[]): Promise<void> {
+      for (const entry of docs) validatePath(entry.path, 'doc');
+      // Firestore batches cap at 500 operations; chunk to stay under it.
+      for (let i = 0; i < docs.length; i += 400) {
+        const batch = writeBatch(db);
+        for (const entry of docs.slice(i, i + 400)) {
+          batch.set(doc(db, entry.path), entry.data);
+        }
+        await batch.commit();
+      }
     },
   };
 }
