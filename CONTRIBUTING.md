@@ -12,7 +12,7 @@ npm test           # unit suite
 npm run build      # typecheck + bundle + bundled-entry smoke test
 ```
 
-Requires Node >= 22. There is no Firebase setup needed for development: the unit suite runs without any network, and `npm run test:emulator` (optional) additionally needs a checkout of the parent LoopCloser repository (for its `firebase.json` and `functions/firestore.rules`), the Firebase CLI, and Java.
+Requires Node >= 22. There is no Firebase setup needed for development: the unit suite runs without any network, and `npm run test:emulator` (optional) additionally needs the Firebase CLI and Java, and expects THIS clone to sit inside a LoopCloser repository checkout as its `mcp/` directory: the script resolves the parent checkout (for its `firebase.json`, `functions/firestore.rules`, and emulator lock protocol) as this repo's immediate parent directory. A standalone clone elsewhere skips the emulator suite cleanly; the unit suite and build work anywhere.
 
 ## Pull requests
 

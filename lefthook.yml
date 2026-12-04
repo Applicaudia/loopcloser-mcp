@@ -20,15 +20,17 @@ commit-msg:
       # git history.
       run: |
         msg="$(cat "{1}")"
-        if printf '%s' "$msg" | grep -E 'BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY|GOCSPX-' | grep -v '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'; then
+        # Strip the one allowlisted installed-app secret (src/deployment.ts,
+        # public by Google's model) BEFORE matching, so a line carrying both
+        # the known value and an unknown credential still trips the guard.
+        if printf '%s' "$msg" | sed 's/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//g' | grep -E 'BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY|GOCSPX-|AKIA[0-9A-Z]{16}'; then
           echo "commit-msg blocked: possible credential in commit message."
           exit 1
         fi
 pre-push:
   commands:
     checks:
-      # Push gate: the same checks CI runs, kept local-first.
+      # Push gate: the same checks CI runs, kept local-first. Chained so a
+      # lint/type failure fails the push instead of being masked by jest.
       run: |
-        npx eslint src scripts
-        npx tsc --noEmit
-        CI=true npx jest --testPathPattern '/src/__tests__/(?!emulator/)'
+        npx eslint src scripts && npx tsc --noEmit && CI=true npx jest --testPathPattern '/src/__tests__/(?!emulator/)'
