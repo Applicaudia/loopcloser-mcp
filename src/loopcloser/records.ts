@@ -143,3 +143,5 @@ export const REVIEW_TARGET_MAX = 20;
 /** Rules-mirrored list caps for delegated inner-list shape (upstream SSOT). */
 export const NOTEBOOK_ARRAY_MAX_ITEMS = 200;
 export const REVIEW360_ID_LIST_JOIN_MAX = 2000;
+export const TEAM_REVIEWER_RULES_MAX_ENTRIES = 200;
+export const ROLE_QUESTION_SET_MAPPINGS_MAX_ENTRIES = 200;

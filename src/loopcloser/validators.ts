@@ -13,6 +13,8 @@ import {
   MEMBER_TEAM_IDS_MAX,
   NOTEBOOK_ARRAY_MAX_ITEMS,
   NOTEBOOK_SHORT_FIELD_MAX,
+  ROLE_QUESTION_SET_MAPPINGS_MAX_ENTRIES,
+  TEAM_REVIEWER_RULES_MAX_ENTRIES,
   NOTEBOOK_TEXT_FIELD_MAX,
   REVIEW360_ID_LIST_JOIN_MAX,
   REVIEW_TARGET_MAX,
@@ -229,6 +231,8 @@ export function validateReviewCycleRecord(record: ReviewCycleRecord): ReviewCycl
     if (typeof record.teamReviewerRules !== 'object' || record.teamReviewerRules === null || Array.isArray(record.teamReviewerRules)) {
       throw new McpValidationError('teamReviewerRules must be a plain object when present');
     }
+    const ruleKeys = Object.keys(record.teamReviewerRules);
+    requires(ruleKeys.length <= TEAM_REVIEWER_RULES_MAX_ENTRIES, `teamReviewerRules are capped at ${TEAM_REVIEWER_RULES_MAX_ENTRIES} entries`);
     const rules: Record<string, string[]> = {};
     for (const [revieweeTeam, reviewerTeams] of Object.entries(record.teamReviewerRules)) {
       const key = requireShortString(revieweeTeam, 'teamReviewerRules key');
@@ -241,6 +245,8 @@ export function validateReviewCycleRecord(record: ReviewCycleRecord): ReviewCycl
     if (typeof record.roleQuestionSetMappings !== 'object' || record.roleQuestionSetMappings === null || Array.isArray(record.roleQuestionSetMappings)) {
       throw new McpValidationError('roleQuestionSetMappings must be a plain object when present');
     }
+    const mappingKeys = Object.keys(record.roleQuestionSetMappings);
+    requires(mappingKeys.length <= ROLE_QUESTION_SET_MAPPINGS_MAX_ENTRIES, `roleQuestionSetMappings are capped at ${ROLE_QUESTION_SET_MAPPINGS_MAX_ENTRIES} entries`);
     const mappings: Record<string, string> = {};
     for (const [role, templateId] of Object.entries(record.roleQuestionSetMappings)) {
       const key = requireShortString(role, 'roleQuestionSetMappings key');

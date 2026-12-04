@@ -214,9 +214,16 @@ async function tokenRequest(body: URLSearchParams, fetchImpl: typeof fetch): Pro
   };
 }
 
-/** Exchange an auth code for tokens (no client secret: Desktop client + PKCE). */
+/**
+ * Exchange an auth code for tokens. clientSecret is required: Google's token
+ * endpoint rejects secret-less exchanges on Desktop clients (live-verified
+ * 2026-12-04, invalid_request "client_secret is missing"). PKCE remains the
+ * actual security control; per Google's installed-app model the secret is
+ * not confidential.
+ */
 export async function exchangeCodeForTokens(args: {
   clientId: string;
+  clientSecret: string;
   code: string;
   codeVerifier: string;
   redirectUri: string;
@@ -225,6 +232,7 @@ export async function exchangeCodeForTokens(args: {
   const fetchImpl = args.fetchImpl ?? fetch;
   return tokenRequest(new URLSearchParams({
     client_id: args.clientId,
+    client_secret: args.clientSecret,
     code: args.code,
     code_verifier: args.codeVerifier,
     redirect_uri: args.redirectUri,
@@ -235,12 +243,14 @@ export async function exchangeCodeForTokens(args: {
 /** Rotate a refresh token into fresh tokens for the silent re-auth path. */
 export async function refreshTokens(args: {
   clientId: string;
+  clientSecret?: string;
   refreshToken: string;
   fetchImpl?: typeof fetch;
 }): Promise<GoogleTokens> {
   const fetchImpl = args.fetchImpl ?? fetch;
   return tokenRequest(new URLSearchParams({
     client_id: args.clientId,
+    ...(args.clientSecret ? { client_secret: args.clientSecret } : {}),
     refresh_token: args.refreshToken,
     grant_type: 'refresh_token',
   }), fetchImpl);

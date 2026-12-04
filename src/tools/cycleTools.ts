@@ -12,6 +12,7 @@
  */
 import { randomBytes } from 'node:crypto';
 import { BASE_REVIEW_TEMPLATE_QUESTIONS } from '../loopcloser/baseTemplate.js';
+import { canonicalRoleKey } from '../loopcloser/roleKeys.js';
 import { McpValidationError, requireSafeId, requires, validateReviewAssignmentRecord, validateReviewCycleRecord, validateReviewTemplateRecord } from '../loopcloser/validators.js';
 import type { MemberRecord, ReviewAssignmentRecord, ReviewCycleRecord, ReviewQuestion, ReviewTemplateRecord, TeamRecord } from '../loopcloser/records.js';
 import type { NotebookStore, NotebookContext } from '../loopcloser/store.js';
@@ -207,13 +208,7 @@ async function snapshotFromTemplate(store: NotebookStore, ctx: NotebookContext, 
   return questions;
 }
 
-/** Ported canonicalRoleKey (trim + case-fold; unassigned roles share one key). */
-function canonicalRoleKey(role?: string): string {
-  const trimmed = role?.trim().toLowerCase();
-  return trimmed !== undefined && trimmed.length > 0 ? trimmed : UNASSIGNED_ROLE_KEY;
-}
 
-const UNASSIGNED_ROLE_KEY = 'unassigned';
 
 export interface AssignReviewersPair {
   reviewerMemberId: string;

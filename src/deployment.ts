@@ -45,5 +45,17 @@ export const OAUTH_CLIENT_IDS: Partial<Record<ProjectId, string>> = {
   [PROJECT_PROD]: '1082541687185-nhhj8iqaf2nnb48du7j24k3v7omjsssj.apps.googleusercontent.com',
 };
 
+/**
+ * Desktop-app client secrets. Google's token endpoint REQUIRES the secret on
+ * this client (live-verified 2026-12-04: secret-less exchange 400s with
+ * invalid_request "client_secret is missing"). Per Google's installed-app
+ * model the secret is not a confidentiality boundary (PKCE + the user's own
+ * consent are), so shipping it beside the client id is the standard
+ * installed-app practice.
+ */
+export const OAUTH_CLIENT_SECRETS: Partial<Record<ProjectId, string>> = {
+  [PROJECT_PROD]: 'PLACEHOLDER_PENDING_CONSOLE',
+};
+
 /** Identity scopes only, matching the product's Google sign-in policy. */
 export const OAUTH_SCOPES = ['openid', 'email', 'profile'] as const;

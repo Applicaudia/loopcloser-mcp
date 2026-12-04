@@ -95,6 +95,7 @@ describe('token exchange', () => {
     }) as typeof fetch;
     const tokens = await exchangeCodeForTokens({
       clientId: 'client-1',
+      clientSecret: 'sec-1',
       code: 'abc',
       codeVerifier: 'v',
       redirectUri: 'http://127.0.0.1:1',
@@ -104,7 +105,7 @@ describe('token exchange', () => {
     const body = new URLSearchParams(calls[0]?.body ?? '');
     expect(body.get('grant_type')).toBe('authorization_code');
     expect(body.get('code_verifier')).toBe('v');
-    expect(body.get('client_secret')).toBeNull();
+    expect(body.get('client_secret')).toBe('sec-1');
     expect(tokens.refreshToken).toBe('rt');
   });
 
@@ -114,11 +115,11 @@ describe('token exchange', () => {
       calls.push({ url: String(input), body: String(init?.body ?? '') });
       return okResponse();
     }) as typeof fetch;
-    const tokens = await refreshTokens({ clientId: OAUTH_CLIENT_IDS.prod!, refreshToken: 'cached', fetchImpl });
+    const tokens = await refreshTokens({ clientId: OAUTH_CLIENT_IDS.prod!, clientSecret: 'sec-1', refreshToken: 'cached', fetchImpl });
     const body = new URLSearchParams(calls[0]?.body ?? '');
     expect(body.get('grant_type')).toBe('refresh_token');
     expect(body.get('refresh_token')).toBe('cached');
-    expect(body.get('client_secret')).toBeNull();
+    expect(body.get('client_secret')).toBe('sec-1');
     expect(tokens.idToken).toBe('it');
   });
 

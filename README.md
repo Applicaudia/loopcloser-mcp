@@ -59,4 +59,7 @@ npm run test:emulator  # Firestore-emulator integration under the real rules (sh
 npm run build       # typecheck + esbuild bundle + bundled-entry smoke test
 ```
 
-Requires Node >= 22. After clone: the submodule has no parent dependencies; everything is in this repo.
+Requires Node >= 22. The unit suite and build are fully self-contained in this repo.
+
+`npm run test:emulator` additionally needs a checkout of the parent LoopCloser repository (for its `firebase.json` and `functions/firestore.rules`, which the emulator loads) plus the Firebase CLI (`firebase` on PATH) and Java (emulator runtime). The script acquires the shared emulator lock the LoopCloser repo uses and skips cleanly when a peer holds it.
+

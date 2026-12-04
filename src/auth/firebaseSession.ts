@@ -23,7 +23,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { randomBytes } from 'node:crypto';
 import { FIRESTORE_PROJECT_IDS, PROJECT_PROD, type ProjectId } from '../config.js';
-import { FIREBASE_WEB_CONFIGS, OAUTH_CLIENT_IDS, OAUTH_SCOPES } from '../deployment.js';
+import { FIREBASE_WEB_CONFIGS, OAUTH_CLIENT_IDS, OAUTH_CLIENT_SECRETS, OAUTH_SCOPES } from '../deployment.js';
 import {
   buildAuthorizeUrl,
   createPkcePair,
@@ -53,6 +53,21 @@ export class OAuthClientMissingError extends Error {
     super(`no Desktop OAuth client configured for ${FIRESTORE_PROJECT_IDS[project]}; sign in is unavailable`);
     this.name = 'OAuthClientMissingError';
   }
+}
+
+export class OAuthSecretMissingError extends Error {
+  constructor(project: ProjectId) {
+    super(`no OAuth client secret configured for ${FIRESTORE_PROJECT_IDS[project]}; Google's token endpoint requires it (Cloud Console > Credentials > the Desktop client)`);
+    this.name = 'OAuthSecretMissingError';
+  }
+}
+
+function clientCredentialsFor(project: ProjectId): { clientId: string; clientSecret: string } {
+  const clientId = OAUTH_CLIENT_IDS[project];
+  if (!clientId) throw new OAuthClientMissingError(project);
+  const clientSecret = OAUTH_CLIENT_SECRETS[project];
+  if (!clientSecret || clientSecret.startsWith('PLACEHOLDER')) throw new OAuthSecretMissingError(project);
+  return { clientId, clientSecret };
 }
 
 export class EmailPasswordRefusedError extends Error {
@@ -118,11 +133,10 @@ function googleCredential(tokens: GoogleTokens) {
 async function signInFromCache(project: ProjectId): Promise<SessionHandle> {
   const cached = await readTokenCache(project);
   if (!cached) throw new ReauthRequiredError();
-  const clientId = OAUTH_CLIENT_IDS[project];
-  if (!clientId) throw new OAuthClientMissingError(project);
+  const { clientId, clientSecret } = clientCredentialsFor(project);
   let tokens: GoogleTokens;
   try {
-    tokens = await refreshTokens({ clientId, refreshToken: cached.refreshToken });
+    tokens = await refreshTokens({ clientId, clientSecret, refreshToken: cached.refreshToken });
   } catch (err) {
     // Only a dead grant justifies dropping the cache; transient failures
     // (network outage, 5xx, client misconfig) keep it so the next launch
@@ -144,18 +158,21 @@ async function signInFromCache(project: ProjectId): Promise<SessionHandle> {
  * loopback listener before any success page renders). Persists the cache.
  */
 export async function interactiveSignIn(project: ProjectId): Promise<SessionHandle> {
-  const clientId = OAUTH_CLIENT_IDS[project];
-  if (!clientId) throw new OAuthClientMissingError(project);
+  const { clientId, clientSecret } = clientCredentialsFor(project);
   const pkce = createPkcePair();
   const state = randomState();
   const pending = await waitForLoopbackCode(state);
   const redirectUri = `http://127.0.0.1:${pending.port}`;
   const authorizeUrl = buildAuthorizeUrl({ clientId, redirectUri, state, pkce, scopes: OAUTH_SCOPES });
+  // Always echo the consent URL: on headless or automation setups the
+  // launched browser may not be the one the user is watching.
+  process.stderr.write(`LoopCloser sign-in: if no browser opened, open this URL:\n${authorizeUrl}\n`);
   void launchBrowser(authorizeUrl);
   try {
     const { code } = await pending.result;
     const tokens = await exchangeCodeForTokens({
       clientId,
+      clientSecret,
       code,
       codeVerifier: pkce.verifier,
       redirectUri,

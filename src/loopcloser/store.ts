@@ -68,15 +68,18 @@ export function firestoreStore(session: SessionHandle, firestore?: Firestore): N
       await updateDoc(doc(db, path), fields);
     },
     async batchSet(docs: { path: string; data: object }[]): Promise<void> {
-      for (const entry of docs) validatePath(entry.path, 'doc');
-      // Firestore batches cap at 500 operations; chunk to stay under it.
-      for (let i = 0; i < docs.length; i += 400) {
-        const batch = writeBatch(db);
-        for (const entry of docs.slice(i, i + 400)) {
-          batch.set(doc(db, entry.path), entry.data);
-        }
-        await batch.commit();
+      // Fail fast above one atomic batch (Firestore caps at 500 ops): silent
+      // multi-chunk writes would break all-or-nothing semantics.
+      if (docs.length > 400) {
+        throw new Error(`batchSet supports at most 400 documents per atomic batch, got ${docs.length}`);
       }
+      for (const entry of docs) validatePath(entry.path, 'doc');
+      if (docs.length === 0) return;
+      const batch = writeBatch(db);
+      for (const entry of docs) {
+        batch.set(doc(db, entry.path), entry.data);
+      }
+      await batch.commit();
     },
   };
 }
