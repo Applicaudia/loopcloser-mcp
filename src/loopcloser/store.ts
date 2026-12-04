@@ -27,8 +27,11 @@ export interface NotebookStore {
    */
   updateFields(path: string, fields: Record<string, unknown>): Promise<void>;
   /**
-   * Atomic batched create-or-replace; the whole batch commits or nothing
-   * does (chunked at Firestore's 500-op batch limit).
+   * Batched create-or-replace, chunked at 400 ops per commit: each CHUNK is
+   * atomic, but a multi-chunk batch can leave earlier chunks committed if a
+   * later chunk fails. Callers should keep batches within one chunk (the
+   * registration layer caps assign_reviewers at 400 pairs) when they need
+   * all-or-nothing semantics.
    */
   batchSet(docs: { path: string; data: object }[]): Promise<void>;
 }

@@ -11,6 +11,7 @@
  * re-implements the solver.
  */
 import { randomBytes } from 'node:crypto';
+import { BASE_REVIEW_TEMPLATE_QUESTIONS } from '../loopcloser/baseTemplate.js';
 import { McpValidationError, requireSafeId, requires, validateReviewAssignmentRecord, validateReviewCycleRecord, validateReviewTemplateRecord } from '../loopcloser/validators.js';
 import type { MemberRecord, ReviewAssignmentRecord, ReviewCycleRecord, ReviewQuestion, ReviewTemplateRecord, TeamRecord } from '../loopcloser/records.js';
 import type { NotebookStore, NotebookContext } from '../loopcloser/store.js';
@@ -199,6 +200,13 @@ async function requireApprovedTemplate(store: NotebookStore, ctx: NotebookContex
   return template;
 }
 
+async function snapshotFromTemplate(store: NotebookStore, ctx: NotebookContext, templateId: string): Promise<ReviewQuestion[]> {
+  const template = await requireApprovedTemplate(store, ctx, templateId);
+  const questions = validateReviewTemplateRecord(template).questions;
+  requires(questions.length > 0, `question set ${templateId} has no questions to snapshot`);
+  return questions;
+}
+
 /** Ported canonicalRoleKey (trim + case-fold; unassigned roles share one key). */
 function canonicalRoleKey(role?: string): string {
   const trimmed = role?.trim().toLowerCase();
@@ -256,16 +264,17 @@ export async function assignReviewers(store: NotebookStore, ctx: NotebookContext
     const pairKey = `${pair.reviewerMemberId}->${pair.revieweeMemberId}`;
     requires(!existingPairs.has(pairKey), `assignment already exists for ${pairKey}`);
     existingPairs.add(pairKey);
-    // Question snapshot resolution mirrors the app: explicit templateId
-    // wins, else the reviewee's role mapping, else the cycle default.
+    // Question snapshot resolution mirrors the app (resolveRoleQuestionSet):
+    // explicit templateId wins, else the reviewee's role mapping, else the
+    // cycle default, else the static base starter questions (cycles without
+    // any mapping are legitimate app records).
     const revieweeRole = memberById.get(pair.revieweeMemberId)?.role;
     const snapshotSourceId = args.templateId
       ?? cycle.roleQuestionSetMappings?.[canonicalRoleKey(revieweeRole)]
       ?? cycle.defaultQuestionSetId;
-    requires(snapshotSourceId !== undefined, `no question snapshot source for reviewee ${pair.revieweeMemberId}: pass templateId, map their role via set_cycle_scope, or set defaultQuestionSetId`);
-    const template = await requireApprovedTemplate(store, ctx, snapshotSourceId!);
-    const questions: ReviewQuestion[] = validateReviewTemplateRecord(template).questions;
-    requires(questions.length > 0, `question set ${template.id} has no questions to snapshot`);
+    const questions: ReviewQuestion[] = snapshotSourceId !== undefined
+      ? await snapshotFromTemplate(store, ctx, snapshotSourceId)
+      : [...BASE_REVIEW_TEMPLATE_QUESTIONS];
     created.push(validateReviewAssignmentRecord({
       id: `asg_${now}_${randomBytes(4).toString('hex')}_${created.length}`,
       cycleId: cycle.id,

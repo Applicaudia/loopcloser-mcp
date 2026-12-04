@@ -11,8 +11,10 @@
  */
 import {
   MEMBER_TEAM_IDS_MAX,
+  NOTEBOOK_ARRAY_MAX_ITEMS,
   NOTEBOOK_SHORT_FIELD_MAX,
   NOTEBOOK_TEXT_FIELD_MAX,
+  REVIEW360_ID_LIST_JOIN_MAX,
   REVIEW_TARGET_MAX,
   REVIEWER_TARGET_MIN,
   REVIEW_RATING_MAX,
@@ -53,6 +55,32 @@ export function requireSafeId(id: unknown, label: string): string {
   requires(!id.includes('/'), `${label} must not contain path separators`);
   requires(id !== '.' && id !== '..', `${label} must not be a path-traversal segment`);
   return id;
+}
+
+/**
+ * Ported inner-list normalizer (upstream normalizeCappedStringList): trims,
+ * drops empties, dedupes, sorts, caps item count and joined size. Rules
+ * cannot iterate map values, so the app validator owns this shape; a
+ * rule-passing-but-app-rejected list would brick later app writes.
+ */
+const CAPPED_LIST_JOIN_SEPARATOR = '|';
+
+export function normalizeCappedStringList(values: readonly unknown[]): string[] {
+  const out: string[] = [];
+  for (const value of values) {
+    if (typeof value !== 'string') {
+      throw new McpValidationError('list entries must be strings');
+    }
+    const trimmed = value.trim();
+    if (trimmed.length > 0 && !out.includes(trimmed)) out.push(trimmed);
+  }
+  out.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  requires(out.length <= NOTEBOOK_ARRAY_MAX_ITEMS, `lists are capped at ${NOTEBOOK_ARRAY_MAX_ITEMS} entries`);
+  requires(
+    out.join(CAPPED_LIST_JOIN_SEPARATOR).length <= REVIEW360_ID_LIST_JOIN_MAX,
+    `lists are capped at ${REVIEW360_ID_LIST_JOIN_MAX} joined characters`
+  );
+  return out;
 }
 
 /** Build a record omitting undefined-valued keys: Firestore rejects undefined values. */
@@ -205,7 +233,7 @@ export function validateReviewCycleRecord(record: ReviewCycleRecord): ReviewCycl
     for (const [revieweeTeam, reviewerTeams] of Object.entries(record.teamReviewerRules)) {
       const key = requireShortString(revieweeTeam, 'teamReviewerRules key');
       requires(Array.isArray(reviewerTeams), `teamReviewerRules[${key}] must be a string array`);
-      rules[key] = reviewerTeams.map((teamId) => requireShortString(teamId, `teamReviewerRules[${key}] entry`));
+      rules[key] = normalizeCappedStringList(reviewerTeams);
     }
     record = { ...record, teamReviewerRules: rules };
   }

@@ -179,16 +179,21 @@ describe('assign_reviewers', () => {
     expect(Object.keys(store.dump()).filter((key) => key.startsWith(`${assignments}/`))).toHaveLength(1);
   });
 
-  it('refuses launched cycles and missing snapshot sources', async () => {
+  it('refuses launched cycles', async () => {
     const base = reviewCyclesPath(TEST_CTX.uid, TEST_CTX.generationId);
     const launched = fakeStore({ [`${base}/c1`]: cycle({ id: 'c1', state: 'launched' }) });
     await expect(
       assignReviewers(launched, TEST_CTX, { cycleId: 'c1', pairs: [{ reviewerMemberId: 'r1', revieweeMemberId: 'e1' }] })
     ).rejects.toThrow('draft cycles');
+  });
+
+  it('falls back to the base starter questions when no snapshot source exists (upstream parity)', async () => {
+    const base = reviewCyclesPath(TEST_CTX.uid, TEST_CTX.generationId);
+    const assignments = reviewAssignmentsPath(TEST_CTX.uid, TEST_CTX.generationId, 'c1');
     const noSnapshot = fakeStore({ [`${base}/c1`]: cycle({ id: 'c1' }), ...memberSeed() });
-    await expect(
-      assignReviewers(noSnapshot, TEST_CTX, { cycleId: 'c1', pairs: [{ reviewerMemberId: 'r1', revieweeMemberId: 'e1' }] })
-    ).rejects.toThrow('no question snapshot source');
+    const result = await assignReviewers(noSnapshot, TEST_CTX, { cycleId: 'c1', pairs: [{ reviewerMemberId: 'r1', revieweeMemberId: 'e1' }] });
+    const written = (noSnapshot.dump())[`${assignments}/${result.created[0]!.id}`] as ReviewAssignmentRecord;
+    expect(written.questions.map((question) => question.id)).toEqual(['base-strengths', 'base-growth', 'base-collaboration', 'base-context']);
   });
 
   it('refuses path-traversal member ids in pairs', async () => {

@@ -140,3 +140,6 @@ export interface ReviewAssignmentRecord {
 
 export const REVIEWER_TARGET_MIN = 1;
 export const REVIEW_TARGET_MAX = 20;
+/** Rules-mirrored list caps for delegated inner-list shape (upstream SSOT). */
+export const NOTEBOOK_ARRAY_MAX_ITEMS = 200;
+export const REVIEW360_ID_LIST_JOIN_MAX = 2000;
