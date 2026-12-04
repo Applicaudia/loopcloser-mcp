@@ -45,6 +45,10 @@ export async function getCycle(store: NotebookStore, ctx: NotebookContext, cycle
   requireSafeId(cycleId, 'cycleId');
   const cycle = await store.getDoc<ReviewCycleRecord>(cyclePath(ctx, cycleId));
   if (!cycle) throw new McpValidationError(`no review cycle found with id ${cycleId}`);
+  // Raw passthrough by design: prod documents may carry schema-era keys this
+  // checkout does not model (e.g. revieweeQuestionSetOverrides observed in
+  // prod 2026-12-04 while the local SSOT only has revieweeOverrides). Never
+  // alias or drop unknown keys: the manager's data is surfaced faithfully.
   return cycle;
 }
 
