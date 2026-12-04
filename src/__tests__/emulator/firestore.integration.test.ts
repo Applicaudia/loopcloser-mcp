@@ -1,4 +1,5 @@
-/** REQ-MCP-002/004/005/006: Firestore-emulator integration tests. See docs/requirements.md. */
+/** REQ-MCP-005: Question set tools. REQ-MCP-006: Cycle tools and derived progress. See docs/requirements.md. */
+/** REQ-MCP-002: Firebase session. REQ-MCP-004: Roster tools. REQ-MCP-005: Question set tools. REQ-MCP-006: Cycle tools and derived progress. Firestore-emulator integration tests. See docs/requirements.md. */
 /**
  * Integration leg for SCN-MCP-001/003/004/005: the MCP tool logic running
  * against a real Firestore emulator with the parent repo's security rules

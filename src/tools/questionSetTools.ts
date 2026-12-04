@@ -90,7 +90,7 @@ export async function updateQuestionSet(
     throw new McpValidationError('nothing to update: pass name, questions, or approve');
   }
   const contentChanged = args.name !== undefined || args.questions !== undefined;
-  // App semantics (REQ-360-036): editing the content of an approved set
+  // App semantics (approval lifecycle, see shared schema REQ docs): editing the content of an approved set
   // unapproves it (the revision is a proposal again); an explicit
   // approve=true re-approves the revised content in the same write.
   const approving = args.approve === true;

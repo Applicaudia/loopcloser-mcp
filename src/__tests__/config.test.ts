@@ -1,4 +1,4 @@
-/** SCN-MCP-002: project resolution defaults and QA opt-in. */
+/** REQ-MCP-003: Environment selection defaults to production. SCN-MCP-002: project resolution defaults and QA opt-in. See docs/requirements.md. */
 import { ENV_PROJECT, PROJECT_PROD, PROJECT_QA, firestoreProjectId, resolveProject, writesEnabled, ENV_ENABLE_WRITES } from '../config.js';
 
 describe('resolveProject', () => {
