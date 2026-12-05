@@ -158,12 +158,13 @@ export function registerTools(server: McpServer, deps: ToolDeps): void {
 
   server.tool(
     'set_cycle_scope',
-    'Set 360 draft-cycle scope: reviewer target, team-to-team reviewer rules, role question set mappings, default question set; draft cycles only',
+    'Set 360 draft-cycle scope: reviewer target, team-to-team reviewer rules, role question set mappings, per-reviewee question set overrides, default question set; draft cycles only',
     {
       cycleId: z.string().min(1),
       reviewerTarget: z.number().int().min(REVIEWER_TARGET_MIN).max(REVIEW_TARGET_MAX).optional(),
       teamReviewerRules: z.record(z.string().min(1), z.array(z.string().min(1))).optional(),
       roleQuestionSetMappings: z.record(z.string().min(1), z.string().min(1)).optional(),
+      revieweeQuestionSetOverrides: z.record(z.string().min(1), z.string().min(1)).optional(),
       defaultQuestionSetId: z.string().min(1).optional(),
     },
     (args) =>

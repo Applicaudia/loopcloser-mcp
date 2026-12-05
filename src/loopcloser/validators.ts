@@ -14,6 +14,7 @@ import {
   NOTEBOOK_ARRAY_MAX_ITEMS,
   NOTEBOOK_SHORT_FIELD_MAX,
   ROLE_QUESTION_SET_MAPPINGS_MAX_ENTRIES,
+  REVIEWEE_QUESTION_SET_OVERRIDES_MAX_ENTRIES,
   TEAM_REVIEWER_RULES_MAX_ENTRIES,
   NOTEBOOK_TEXT_FIELD_MAX,
   REVIEW360_ID_LIST_JOIN_MAX,
@@ -188,7 +189,7 @@ export function normalizeMemberTeamFields(
 }
 
 /** Rules-mirrored key allowlist for reviewCycles (upstream REVIEW360_ALLOWED_KEYS.reviewCycles). */
-export const CYCLE_ALLOWED_KEYS = ['id', 'name', 'policyId', 'state', 'reviewerTarget', 'teamReviewerRules', 'roleQuestionSetMappings', 'defaultQuestionSetId', 'revieweeOverrides', 'launchedAt', 'closedAt', 'dueDate', 'reminderCadence', 'autoCloseAtDue', 'remindersSent', 'lastReminderAt', 'createdAt', 'updatedAt'] as const;
+export const CYCLE_ALLOWED_KEYS = ['id', 'name', 'policyId', 'state', 'reviewerTarget', 'teamReviewerRules', 'roleQuestionSetMappings', 'revieweeQuestionSetOverrides', 'defaultQuestionSetId', 'revieweeOverrides', 'launchedAt', 'closedAt', 'dueDate', 'reminderCadence', 'autoCloseAtDue', 'remindersSent', 'lastReminderAt', 'createdAt', 'updatedAt'] as const;
 
 /** Rules-mirrored key allowlist for assignments (upstream REVIEW360_ALLOWED_KEYS.assignments). */
 export const ASSIGNMENT_ALLOWED_KEYS = ['id', 'cycleId', 'reviewerMemberId', 'revieweeMemberId', 'locked', 'origin', 'delivery', 'response', 'questions', 'manualFeedback', 'sentAt', 'completedAt', 'createdAt', 'updatedAt'] as const;
@@ -253,6 +254,19 @@ export function validateReviewCycleRecord(record: ReviewCycleRecord): ReviewCycl
       mappings[key] = requireSafeId(requireShortString(templateId, `roleQuestionSetMappings[${key}]`), 'roleQuestionSetMappings template id');
     }
     record = { ...record, roleQuestionSetMappings: mappings };
+  }
+  if (record.revieweeQuestionSetOverrides !== undefined) {
+    if (typeof record.revieweeQuestionSetOverrides !== 'object' || record.revieweeQuestionSetOverrides === null || Array.isArray(record.revieweeQuestionSetOverrides)) {
+      throw new McpValidationError('revieweeQuestionSetOverrides must be a plain object when present');
+    }
+    const overrideKeys = Object.keys(record.revieweeQuestionSetOverrides);
+    requires(overrideKeys.length <= REVIEWEE_QUESTION_SET_OVERRIDES_MAX_ENTRIES, `revieweeQuestionSetOverrides are capped at ${REVIEWEE_QUESTION_SET_OVERRIDES_MAX_ENTRIES} entries`);
+    const overrides: Record<string, string> = {};
+    for (const [revieweeId, templateId] of Object.entries(record.revieweeQuestionSetOverrides)) {
+      const key = requireShortString(revieweeId, 'revieweeQuestionSetOverrides key');
+      overrides[key] = requireSafeId(requireShortString(templateId, `revieweeQuestionSetOverrides[${key}]`), 'revieweeQuestionSetOverrides template id');
+    }
+    record = { ...record, revieweeQuestionSetOverrides: overrides };
   }
   if (record.defaultQuestionSetId !== undefined) {
     record = {

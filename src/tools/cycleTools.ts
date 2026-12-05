@@ -146,6 +146,7 @@ export interface SetCycleScopeArgs {
   reviewerTarget?: number;
   teamReviewerRules?: Record<string, string[]>;
   roleQuestionSetMappings?: Record<string, string>;
+  revieweeQuestionSetOverrides?: Record<string, string>;
   defaultQuestionSetId?: string;
 }
 
@@ -155,8 +156,9 @@ export async function setCycleScope(store: NotebookStore, ctx: NotebookContext, 
   requires(existing.state === 'draft', 'set_cycle_scope only works on draft cycles; launched cycles are configured in the app');
   requires(
     args.reviewerTarget !== undefined || args.teamReviewerRules !== undefined ||
-      args.roleQuestionSetMappings !== undefined || args.defaultQuestionSetId !== undefined,
-    'nothing to update: pass reviewerTarget, teamReviewerRules, roleQuestionSetMappings, or defaultQuestionSetId'
+      args.roleQuestionSetMappings !== undefined || args.revieweeQuestionSetOverrides !== undefined ||
+      args.defaultQuestionSetId !== undefined,
+    'nothing to update: pass reviewerTarget, teamReviewerRules, roleQuestionSetMappings, revieweeQuestionSetOverrides, or defaultQuestionSetId'
   );
   // Cheap local validation before any store traffic.
   const candidate = validateReviewCycleRecord({
@@ -164,11 +166,15 @@ export async function setCycleScope(store: NotebookStore, ctx: NotebookContext, 
     ...(args.reviewerTarget !== undefined ? { reviewerTarget: args.reviewerTarget } : {}),
     ...(args.teamReviewerRules !== undefined ? { teamReviewerRules: args.teamReviewerRules } : {}),
     ...(args.roleQuestionSetMappings !== undefined ? { roleQuestionSetMappings: args.roleQuestionSetMappings } : {}),
+    ...(args.revieweeQuestionSetOverrides !== undefined ? { revieweeQuestionSetOverrides: args.revieweeQuestionSetOverrides } : {}),
     ...(args.defaultQuestionSetId !== undefined ? { defaultQuestionSetId: args.defaultQuestionSetId } : {}),
     updatedAt: Date.now(),
   });
   // Referential checks after cheap validation, before the write.
-  for (const templateId of Object.values(args.roleQuestionSetMappings ?? {})) {
+  for (const templateId of Object.values(candidate.roleQuestionSetMappings ?? {})) {
+    await requireApprovedTemplate(store, ctx, templateId);
+  }
+  for (const templateId of Object.values(candidate.revieweeQuestionSetOverrides ?? {})) {
     await requireApprovedTemplate(store, ctx, templateId);
   }
   if (args.defaultQuestionSetId !== undefined) {
@@ -186,6 +192,7 @@ export async function setCycleScope(store: NotebookStore, ctx: NotebookContext, 
   if (args.reviewerTarget !== undefined) patch.reviewerTarget = candidate.reviewerTarget;
   if (args.teamReviewerRules !== undefined) patch.teamReviewerRules = candidate.teamReviewerRules;
   if (args.roleQuestionSetMappings !== undefined) patch.roleQuestionSetMappings = candidate.roleQuestionSetMappings;
+  if (args.revieweeQuestionSetOverrides !== undefined) patch.revieweeQuestionSetOverrides = candidate.revieweeQuestionSetOverrides;
   if (args.defaultQuestionSetId !== undefined) patch.defaultQuestionSetId = candidate.defaultQuestionSetId;
   await store.updateFields(cyclePath(ctx, args.cycleId), patch);
   return candidate;

@@ -2,6 +2,7 @@
 import { fakeStore, TEST_CTX } from './fakeStore.js';
 import { assignReviewers, createCycle, getCycle, getCycleProgress, listAssignments, listCycles, setCycleScope } from '../tools/cycleTools.js';
 import { McpValidationError } from '../loopcloser/validators.js';
+import { REVIEWEE_QUESTION_SET_OVERRIDES_MAX_ENTRIES } from '../loopcloser/records.js';
 import type { ReviewAssignmentRecord, ReviewCycleRecord, ReviewTemplateRecord } from '../loopcloser/records.js';
 import { membersPath, reviewAssignmentsPath, reviewCyclesPath, reviewResponsesPath, reviewTemplatesPath, teamsPath } from '../loopcloser/paths.js';
 
@@ -139,6 +140,38 @@ describe('set_cycle_scope', () => {
     const path = `${reviewCyclesPath(TEST_CTX.uid, TEST_CTX.generationId)}/c1`;
     const store = fakeStore({ [path]: cycle({ id: 'c1' }) });
     await expect(setCycleScope(store, TEST_CTX, { cycleId: 'c1', roleQuestionSetMappings: { eng: 'ghost' } })).rejects.toThrow('no question set found');
+  });
+
+  it('patches per-reviewee question set overrides with approval checks (REQ-360-044 parity)', async () => {
+    const path = `${reviewCyclesPath(TEST_CTX.uid, TEST_CTX.generationId)}/c1`;
+    const store = fakeStore({
+      [path]: cycle({ id: 'c1' }),
+      [`${reviewTemplatesPath(TEST_CTX.uid, TEST_CTX.generationId)}/tpl_1`]: template('tpl_1'),
+    });
+    const updated = await setCycleScope(store, TEST_CTX, {
+      cycleId: 'c1',
+      revieweeQuestionSetOverrides: { e1: ' tpl_1 ' },
+    });
+    expect(updated.revieweeQuestionSetOverrides).toEqual({ e1: 'tpl_1' });
+    const written = (store.dump())[path] as ReviewCycleRecord;
+    expect(written.revieweeQuestionSetOverrides).toEqual({ e1: 'tpl_1' });
+  });
+
+  it('refuses unapproved templates in per-reviewee overrides', async () => {
+    const path = `${reviewCyclesPath(TEST_CTX.uid, TEST_CTX.generationId)}/c1`;
+    const store = fakeStore({
+      [path]: cycle({ id: 'c1' }),
+      [`${reviewTemplatesPath(TEST_CTX.uid, TEST_CTX.generationId)}/tpl_draft`]: { ...template('tpl_draft'), approvedAt: undefined },
+    });
+    await expect(setCycleScope(store, TEST_CTX, { cycleId: 'c1', revieweeQuestionSetOverrides: { e1: 'tpl_draft' } })).rejects.toThrow('not approved');
+  });
+
+  it('rejects per-reviewee overrides above the map-entry cap', async () => {
+    const path = `${reviewCyclesPath(TEST_CTX.uid, TEST_CTX.generationId)}/c1`;
+    const store = fakeStore({ [path]: cycle({ id: 'c1' }) });
+    const oversized: Record<string, string> = {};
+    for (let i = 0; i < REVIEWEE_QUESTION_SET_OVERRIDES_MAX_ENTRIES + 1; i++) oversized[`m${i}`] = 'tpl_1';
+    await expect(setCycleScope(store, TEST_CTX, { cycleId: 'c1', revieweeQuestionSetOverrides: oversized })).rejects.toThrow('capped at 200');
   });
 });
 

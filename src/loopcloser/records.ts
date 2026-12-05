@@ -109,6 +109,8 @@ export interface ReviewCycleRecord {
   teamReviewerRules?: Record<string, string[]>;
   /** Map of canonical role key -> referenced template id. */
   roleQuestionSetMappings?: Record<string, string>;
+  /** Map of reviewee member id -> referenced template id (per-reviewee override). */
+  revieweeQuestionSetOverrides?: Record<string, string>;
   /** Fallback question set id for unmapped roles. */
   defaultQuestionSetId?: string;
   revieweeOverrides: ReviewCycleOverride[];
@@ -145,3 +147,4 @@ export const NOTEBOOK_ARRAY_MAX_ITEMS = 200;
 export const REVIEW360_ID_LIST_JOIN_MAX = 2000;
 export const TEAM_REVIEWER_RULES_MAX_ENTRIES = 200;
 export const ROLE_QUESTION_SET_MAPPINGS_MAX_ENTRIES = 200;
+export const REVIEWEE_QUESTION_SET_OVERRIDES_MAX_ENTRIES = 200;
