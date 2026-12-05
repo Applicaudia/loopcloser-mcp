@@ -1,4 +1,4 @@
-/** SCN-MCP-006: distributed entry exposes no audit probe tools; gating contract. */
+/** REQ-MCP-001: distributed entry registers only the normal tool groups (read-only default, audit tooling separate). SCN-MCP-006. See docs/requirements.md. */
 import { createServer } from '../index.js';
 import { AUDIT_TOOL_NAMES, DISTRIBUTED_TOOL_NAMES, HEALTH_TOOL_NAME, MUTATION_TOOL_NAMES, READ_ONLY_TOOL_NAMES } from '../tools.js';
 import { assertAuditTargetAllowed, AUDIT_ALLOWED_PROJECTS } from '../audit-entry.js';
