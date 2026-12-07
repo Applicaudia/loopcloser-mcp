@@ -57,11 +57,12 @@ function errorResult(err: unknown) {
 /** Shown when the active generation changed between call start and write. */
 const GENERATION_CHANGED_WARNING = 'the active notebook generation changed to {id} during this write; re-run the call to apply it to the current generation (re-resolve any team or question-set ids from list_roster / list_question_sets first, ids differ per generation)';
 /**
- * Shown when the post-write generation check itself failed. The write has
- * already landed, so this must surface as a warning, never as an error: an
- * agent that retries a "failed" create writes a second copy.
+ * Shown when the post-write generation check itself failed. The call has
+ * already completed (written, or returned an existing record), so this must
+ * surface as a warning, never as an error: an agent that retries a "failed"
+ * create writes a second copy.
  */
-const GENERATION_CHECK_FAILED_WARNING = 'the write was applied, but the active notebook generation could not be re-checked afterwards; do not retry blindly: confirm the result with the matching list or get tool before retrying this call';
+const GENERATION_CHECK_FAILED_WARNING = 'the call completed, but the active notebook generation could not be re-checked afterwards; do not retry blindly: confirm the result with the matching list or get tool before retrying this call';
 
 /**
  * Mutations run against the generation resolved at call start; if a backup

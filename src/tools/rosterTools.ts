@@ -92,6 +92,24 @@ export async function getPerson(store: NotebookStore, ctx: NotebookContext, memb
   return toSummary(member, teamNameById);
 }
 
+/**
+ * Load a person for a narrow edit. Server-owned purged tombstones are never
+ * mutated; every editing tool goes through this guard.
+ */
+async function loadEditableMember(
+  store: NotebookStore,
+  ctx: NotebookContext,
+  memberId: string,
+): Promise<{ member: MemberRecord; memberPath: string }> {
+  const memberPath = `${membersPath(ctx.uid, ctx.generationId)}/${memberId}`;
+  const member = await store.getDoc<MemberRecord>(memberPath);
+  if (!member) throw new McpValidationError(`no person found with id ${memberId}`);
+  if (member.lifecycle === 'purged') {
+    throw new McpValidationError(`person ${memberId} is a deleted tombstone and cannot be edited`);
+  }
+  return { member, memberPath };
+}
+
 /** Participation flags stored on the member (absent means true, see shared schema). */
 export type ParticipationFlags = Pick<MemberRecord, 'mayBeReviewee' | 'mayBeReviewer' | 'trackDevelopment'>;
 
@@ -115,15 +133,10 @@ export async function setParticipation(
     Object.keys(changes).length > 0,
     'nothing to update: pass mayBeReviewee, mayBeReviewer or trackDevelopment',
   );
-  const memberPath = `${membersPath(ctx.uid, ctx.generationId)}/${args.memberId}`;
-  const [member, teams] = await Promise.all([
-    store.getDoc<MemberRecord>(memberPath),
+  const [{ member, memberPath }, teams] = await Promise.all([
+    loadEditableMember(store, ctx, args.memberId),
     store.listDocs<TeamRecord>(teamsPath(ctx.uid, ctx.generationId)),
   ]);
-  if (!member) throw new McpValidationError(`no person found with id ${args.memberId}`);
-  if (member.lifecycle === 'purged') {
-    throw new McpValidationError(`person ${args.memberId} is a deleted tombstone and cannot be edited`);
-  }
   const now = Date.now();
   await store.updateFields(memberPath, { ...changes, updatedAt: now });
   const updated: MemberRecord = { ...member, ...changes, updatedAt: now };
@@ -152,12 +165,7 @@ export async function setTeam(
   for (const teamId of args.teamIds) {
     requires(knownIds.has(teamId), `unknown team id ${teamId}: set_team only accepts ids from list_roster`);
   }
-  const memberPath = `${membersPath(ctx.uid, ctx.generationId)}/${args.memberId}`;
-  const member = await store.getDoc<MemberRecord>(memberPath);
-  if (!member) throw new McpValidationError(`no person found with id ${args.memberId}`);
-  if (member.lifecycle === 'purged') {
-    throw new McpValidationError(`person ${args.memberId} is a deleted tombstone and cannot be edited`);
-  }
+  const { member, memberPath } = await loadEditableMember(store, ctx, args.memberId);
   await store.updateFields(memberPath, {
     teamId: normalized.teamId ?? deleteField(),
     teamIds: normalized.teamIds ?? deleteField(),
@@ -212,12 +220,17 @@ export async function createTeam(
 }
 
 /**
+/** Mirrors the app's normalizeMemberName (REQ-TEAM-011): trimmed, lowercased. */
+const memberNameKey = (name: string): string => name.trim().toLowerCase();
+
+/**
  * Create an active person. Optional email and role; optional team
  * membership normalized per the repository invariant and checked against
- * the teams collection. A second person who is still on the roster with
- * the same email is refused (same name is allowed: different people can
- * share a name). Like create_team this is a read-then-write check, not an
- * atomic one.
+ * the teams collection. Refused when a person with the same name already
+ * exists and is not purged, exactly like the app's add screen (archived
+ * included: the app makes the manager restore or replace instead); also
+ * refused when someone still on the roster has the same email. Like
+ * create_team these are read-then-write checks, not atomic ones.
  */
 export async function createPerson(
   store: NotebookStore,
@@ -236,17 +249,24 @@ export async function createPerson(
   for (const teamId of requestedTeamIds) {
     requires(knownIds.has(teamId), `unknown team id ${teamId}: team ids must come from list_roster`);
   }
+  const members = await store.listDocs<MemberRecord>(membersPath(ctx.uid, ctx.generationId));
+  const sameName = members.find(
+    (member) => member.lifecycle !== 'purged' && memberNameKey(member.name) === memberNameKey(name),
+  );
+  requires(
+    sameName === undefined,
+    `a person with this name already exists (id ${sameName?.id}); the app refuses duplicate names, so edit that person instead`,
+  );
   if (email !== undefined) {
-    const members = await store.listDocs<MemberRecord>(membersPath(ctx.uid, ctx.generationId));
     // Still on the roster = not archived and not purged; a legacy record
     // without the field counts as active (the app reads it that way).
-    const duplicate = members.find(
+    const sameEmail = members.find(
       (member) => member.lifecycle !== 'archived' && member.lifecycle !== 'purged'
         && member.email?.trim().toLowerCase() === email.toLowerCase(),
     );
     requires(
-      duplicate === undefined,
-      'a person with this email already exists; use set_team to change their teams',
+      sameEmail === undefined,
+      `a person with this email already exists (id ${sameEmail?.id}); use set_team to change their teams`,
     );
   }
   const now = Date.now();

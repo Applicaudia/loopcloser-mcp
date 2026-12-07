@@ -114,8 +114,18 @@ describe('post-write generation check on create_person', () => {
     const result = await createPersonTool(store)({ name: 'Zed' });
     expect(result.isError).toBeUndefined();
     expect(payload(result).id).toBeDefined();
-    expect(payload(result).warning).toContain('the write was applied');
+    expect(payload(result).warning).toContain('the call completed');
     expect(personCount(store)).toBe(1);
+  });
+
+  it('still reports a failed write as an error, with no warning and nothing written', async () => {
+    // Deny the member document write only; the roster read before it still succeeds.
+    const memberDocPrefix = `${membersPath(TEST_CTX.uid, TEST_CTX.generationId)}/`;
+    const store = fakeStore({}, { denyPaths: (path) => path.startsWith(memberDocPrefix) });
+    const result = await createPersonTool(store)({ name: 'Zed' });
+    expect(result.isError).toBe(true);
+    expect(result.content[0]!.text).not.toContain('the call completed');
+    expect(personCount(store)).toBe(0);
   });
 
   it('returns the created person without a warning when the generation is unchanged', async () => {

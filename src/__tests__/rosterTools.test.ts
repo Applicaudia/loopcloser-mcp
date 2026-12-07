@@ -165,6 +165,24 @@ describe('create_person', () => {
     await expect(createPerson(fakeStore(), TEST_CTX, { name: 'Zed', teamIds: ['ghost'] })).rejects.toThrow('unknown team id');
   });
 
+  it("refuses a person whose name already exists and is not purged, like the app's add screen (case and whitespace ignored)", async () => {
+    const activeStore = fakeStore({
+      [`${membersPath(TEST_CTX.uid, TEST_CTX.generationId)}/m1`]: member({ id: 'm1', name: ' lars matsson ' }),
+    });
+    await expect(createPerson(activeStore, TEST_CTX, { name: 'Lars Matsson' })).rejects.toThrow('a person with this name already exists (id m1)');
+    const archivedStore = fakeStore({
+      [`${membersPath(TEST_CTX.uid, TEST_CTX.generationId)}/m1`]: member({ id: 'm1', name: 'Lars Matsson', lifecycle: 'archived' }),
+    });
+    await expect(createPerson(archivedStore, TEST_CTX, { name: 'Lars Matsson' })).rejects.toThrow('a person with this name already exists');
+    // A purged person's name is free again.
+    const purgedNameStore = fakeStore({
+      [`${membersPath(TEST_CTX.uid, TEST_CTX.generationId)}/m1`]: member({ id: 'm1', name: 'Lars Matsson', lifecycle: 'purged' }),
+    });
+    await expect(createPerson(purgedNameStore, TEST_CTX, { name: 'Lars Matsson' })).resolves.toBeDefined();
+    // A different name is allowed even without an email.
+    await expect(createPerson(activeStore, TEST_CTX, { name: 'Lars Matsson Jr' })).resolves.toBeDefined();
+  });
+
   it('refuses a second active person with the same email, ignoring case and whitespace', async () => {
     const store = fakeStore({
       [`${membersPath(TEST_CTX.uid, TEST_CTX.generationId)}/m1`]: member({ id: 'm1', name: 'Someone', email: 'Lars@example.com' }),

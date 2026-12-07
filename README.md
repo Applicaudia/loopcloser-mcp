@@ -32,7 +32,7 @@ Mutations (only with `LOOPCLOSER_MCP_ENABLE_WRITES=1` in the registration env; d
 - `set_team`: replace a person's team membership (max 5, first is primary; app-identical validation)
 - `create_team`: create a team by name; an existing team with that name is returned unchanged (checked before the write, so two simultaneous calls can still create two teams)
 - `set_participation`: set a person's reviewee, reviewer and development-tracking flags; flags not passed keep their stored value
-- `create_person`: create an active person (optional email, role, and team ids from `list_roster`); a second person still on the roster with the same email is refused (same read-then-write caveat)
+- `create_person`: create an active person (optional email, role, and team ids from `list_roster`); refused when a person with the same name already exists (the app's own rule, archived included) or when someone still on the roster has the same email (same read-then-write caveat). Known gap: the app's free-tier headcount limit is enforced only in the app UI, so this tool does not apply it
 - `create_question_set` / `update_question_set`: validate with the same rules the app applies; editing an approved set unapproves it unless you also pass `approve: true`
 - `create_cycle` / `set_cycle_scope` / `assign_reviewers`: draft-cycle configuration and manual locked reviewer-reviewee pairs (the allocation solver stays in the LoopCloser app; locked manual pairs survive its re-solve)
 
