@@ -1,17 +1,28 @@
 /** REQ-MCP-001: distributed entry registers only the normal tool groups (read-only default, audit tooling separate). SCN-MCP-006. See docs/requirements.md. */
+/** REQ-MCP-004: create_team / create_person registration and the post-write generation warning. */
 import { createServer } from '../index.js';
 import { AUDIT_TOOL_NAMES, DISTRIBUTED_TOOL_NAMES, HEALTH_TOOL_NAME, MUTATION_TOOL_NAMES, READ_ONLY_TOOL_NAMES } from '../tools.js';
 import { assertAuditTargetAllowed, AUDIT_ALLOWED_PROJECTS } from '../audit-entry.js';
 import { registerTools, type ToolDeps } from '../tools/register.js';
+import { fakeStore, TEST_CTX } from './fakeStore.js';
+import { membersPath, notebookDocPath } from '../loopcloser/paths.js';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 
-interface RegisteredTool { name: string }
+type ToolResult = { content: { type: string; text: string }[]; isError?: boolean };
+type ToolHandler = (args: Record<string, unknown>) => Promise<ToolResult>;
+
+interface RegisteredTool { name: string; handler: ToolHandler }
+
+/** Tool results carry the JSON payload as text; the warning sits inside that payload. */
+const payload = (result: ToolResult): { id?: string; warning?: string } =>
+  JSON.parse(result.content[0]!.text) as { id?: string; warning?: string };
 
 function recordingServer(): McpServer & { registered: RegisteredTool[] } {
   const registered: RegisteredTool[] = [];
   const server = {
-    tool: (name: string) => {
-      registered.push({ name });
+    // server.tool(name, description, [schema], handler): the handler is always last.
+    tool: (...args: unknown[]) => {
+      registered.push({ name: args[0] as string, handler: args[args.length - 1] as ToolHandler });
     },
   } as unknown as McpServer;
   return Object.assign(server, { registered });
@@ -66,8 +77,53 @@ describe('tool registration contract', () => {
     }
   });
 
+  it('create_team and create_person are mutation tools behind the writes gate', () => {
+    expect(MUTATION_TOOL_NAMES).toContain('create_team');
+    expect(MUTATION_TOOL_NAMES).toContain('create_person');
+  });
+
   it('the built server registers health and exposes the audit separation', () => {
     expect(createServer({})).toBeDefined();
+  });
+});
+
+/** Registers with writes enabled against a fake store and returns the create_person tool. */
+function createPersonTool(store: ReturnType<typeof fakeStore>): ToolHandler {
+  const server = recordingServer();
+  registerTools(server, { ...deps(true), buildStore: async () => ({ store, ctx: TEST_CTX }) });
+  return server.registered.find((tool) => tool.name === 'create_person')!.handler;
+}
+
+const personCount = (store: ReturnType<typeof fakeStore>): number =>
+  Object.keys(store.dump()).filter((path) => path.startsWith(membersPath(TEST_CTX.uid, TEST_CTX.generationId))).length;
+
+describe('post-write generation check on create_person', () => {
+  it('returns the created person with a warning when the active generation changed during the write', async () => {
+    const store = fakeStore({ [notebookDocPath(TEST_CTX.uid)]: { activeGenerationId: 'gen-newer' } });
+    const result = await createPersonTool(store)({ name: 'Zed' });
+    expect(result.isError).toBeUndefined();
+    expect(payload(result).id).toBeDefined();
+    expect(payload(result).warning).toContain('gen-newer');
+    expect(payload(result).warning).toContain('re-resolve any team or question-set ids');
+    expect(payload(result).warning).toContain('list_roster');
+    expect(personCount(store)).toBe(1);
+  });
+
+  it('returns the created person with a warning, not an error, when the check itself cannot be read', async () => {
+    const store = fakeStore({}, { denyPaths: (path) => path === notebookDocPath(TEST_CTX.uid) });
+    const result = await createPersonTool(store)({ name: 'Zed' });
+    expect(result.isError).toBeUndefined();
+    expect(payload(result).id).toBeDefined();
+    expect(payload(result).warning).toContain('the write was applied');
+    expect(personCount(store)).toBe(1);
+  });
+
+  it('returns the created person without a warning when the generation is unchanged', async () => {
+    const store = fakeStore({ [notebookDocPath(TEST_CTX.uid)]: { activeGenerationId: TEST_CTX.generationId } });
+    const result = await createPersonTool(store)({ name: 'Zed' });
+    expect(result.isError).toBeUndefined();
+    expect(payload(result).warning).toBeUndefined();
+    expect(personCount(store)).toBe(1);
   });
 });
 

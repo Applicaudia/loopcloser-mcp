@@ -1,7 +1,7 @@
 /** REQ-MCP-004: Roster tools. See docs/requirements.md. */
-/** Roster tool logic (SCN-MCP-003): reads + set_team invariant. */
+/** Roster tool logic (SCN-MCP-003): reads + set_team invariant; create_team / create_person. */
 import { fakeStore, TEST_CTX } from './fakeStore.js';
-import { getPerson, listRoster, setTeam } from '../tools/rosterTools.js';
+import { createPerson, createTeam, getPerson, listRoster, setParticipation, setTeam } from '../tools/rosterTools.js';
 import { McpValidationError } from '../loopcloser/validators.js';
 import type { MemberRecord, TeamRecord } from '../loopcloser/records.js';
 import { membersPath, teamsPath } from '../loopcloser/paths.js';
@@ -122,5 +122,127 @@ describe('set_team (SCN-MCP-003)', () => {
   it('rejects more than five teams', async () => {
     const store = fakeStore({});
     await expect(setTeam(store, TEST_CTX, { memberId: 'm1', teamIds: ['1', '2', '3', '4', '5', '6'] })).rejects.toThrow('capped at 5');
+  });
+});
+
+describe('create_team', () => {
+  it('creates a team with an app-shaped id and returns it by name on a repeated call', async () => {
+    const store = fakeStore();
+    const created = await createTeam(store, TEST_CTX, { name: '  Stakeholders ' });
+    expect(created.name).toBe('Stakeholders');
+    expect(created.id).toMatch(/^team_[0-9a-f-]{36}$/);
+    expect(created.createdAt).toBe(created.updatedAt);
+    const written = Object.values(store.dump()) as TeamRecord[];
+    expect(written).toEqual([created]);
+
+    const again = await createTeam(store, TEST_CTX, { name: 'stakeholders' });
+    expect(again).toEqual(created);
+    expect(Object.values(store.dump())).toHaveLength(1);
+  });
+
+  it('rejects a blank name', async () => {
+    await expect(createTeam(fakeStore(), TEST_CTX, { name: '   ' })).rejects.toBeInstanceOf(McpValidationError);
+  });
+});
+
+describe('create_person', () => {
+  it('creates an active person with trimmed fields and the teamIds mirror invariant', async () => {
+    const store = fakeStore({ [`${teamsPath(TEST_CTX.uid, TEST_CTX.generationId)}/t1`]: team('t1', 'Stakeholders') });
+    const created = await createPerson(store, TEST_CTX, { name: ' Lars Matsson ', email: ' lars@example.com ', teamIds: ['t1'] });
+    expect(created.id).toMatch(/^[0-9a-f-]{36}$/);
+    expect(created.name).toBe('Lars Matsson');
+    expect(created.email).toBe('lars@example.com');
+    expect(created.teamIds).toEqual(['t1']);
+    expect(created.teamNames).toEqual(['Stakeholders']);
+    expect(created.mayBeReviewee).toBe(true);
+    const written = (store.dump())[`${membersPath(TEST_CTX.uid, TEST_CTX.generationId)}/${created.id}`] as MemberRecord;
+    expect(written).toMatchObject({ teamId: 't1', teamIds: ['t1'], status: 'active', lifecycle: 'active' });
+    expect(written.createdAt).toBe(written.updatedAt);
+    expect('role' in written).toBe(false);
+  });
+
+  it('rejects unknown team ids', async () => {
+    await expect(createPerson(fakeStore(), TEST_CTX, { name: 'Zed', teamIds: ['ghost'] })).rejects.toThrow('unknown team id');
+  });
+
+  it('refuses a second active person with the same email, ignoring case and whitespace', async () => {
+    const store = fakeStore({
+      [`${membersPath(TEST_CTX.uid, TEST_CTX.generationId)}/m1`]: member({ id: 'm1', name: 'Someone', email: 'Lars@example.com' }),
+    });
+    await expect(createPerson(store, TEST_CTX, { name: 'Lars Matsson', email: 'lars@example.com' })).rejects.toThrow('already exists');
+    // A legacy record without the lifecycle field is still on the roster.
+    const legacyStore = fakeStore({
+      [`${membersPath(TEST_CTX.uid, TEST_CTX.generationId)}/m1`]: { id: 'm1', name: 'Someone', email: 'lars@example.com', createdAt: 1, updatedAt: 1 },
+    });
+    await expect(createPerson(legacyStore, TEST_CTX, { name: 'Lars Matsson', email: 'lars@example.com' })).rejects.toThrow('already exists');
+    // An archived or purged person's email does not block a re-add.
+    const archivedStore = fakeStore({
+      [`${membersPath(TEST_CTX.uid, TEST_CTX.generationId)}/m1`]: member({ id: 'm1', name: 'Someone', email: 'lars@example.com', lifecycle: 'archived' }),
+    });
+    await expect(createPerson(archivedStore, TEST_CTX, { name: 'Lars Matsson', email: 'lars@example.com' })).resolves.toBeDefined();
+    const purgedStore = fakeStore({
+      [`${membersPath(TEST_CTX.uid, TEST_CTX.generationId)}/m1`]: member({ id: 'm1', name: 'Someone', email: 'lars@example.com', lifecycle: 'purged' }),
+    });
+    await expect(createPerson(purgedStore, TEST_CTX, { name: 'Lars Matsson', email: 'lars@example.com' })).resolves.toBeDefined();
+  });
+
+  it('rejects a blank name or blank email', async () => {
+    await expect(createPerson(fakeStore(), TEST_CTX, { name: '' })).rejects.toBeInstanceOf(McpValidationError);
+    await expect(createPerson(fakeStore(), TEST_CTX, { name: 'Zed', email: ' ' })).rejects.toBeInstanceOf(McpValidationError);
+  });
+});
+
+describe('set_participation', () => {
+  it('writes only the passed flags and leaves the rest of the person unchanged', async () => {
+    const memberPath = `${membersPath(TEST_CTX.uid, TEST_CTX.generationId)}/m1`;
+    const store = fakeStore({
+      [`${teamsPath(TEST_CTX.uid, TEST_CTX.generationId)}/t1`]: team('t1', 'Stakeholders'),
+      [memberPath]: member({ id: 'm1', name: 'Zed', teamId: 't1', teamIds: ['t1'], mayBeReviewer: false, intro: 'keep me' }),
+    });
+    const updateFields = jest.spyOn(store, 'updateFields');
+    const result = await setParticipation(store, TEST_CTX, { memberId: 'm1', mayBeReviewee: false });
+    expect(result.mayBeReviewee).toBe(false);
+    expect(result.mayBeReviewer).toBe(false);
+    expect(result.trackDevelopment).toBe(true);
+    expect(result.teamNames).toEqual(['Stakeholders']);
+    // Narrow update: a whole-record write would replay the earlier read and
+    // overwrite a concurrent app edit to any other field.
+    expect(updateFields).toHaveBeenCalledTimes(1);
+    expect(Object.keys(updateFields.mock.calls[0]![1]).sort()).toEqual(['mayBeReviewee', 'updatedAt']);
+    const written = (store.dump())[memberPath] as MemberRecord & Record<string, unknown>;
+    expect(written.mayBeReviewee).toBe(false);
+    expect(written.mayBeReviewer).toBe(false);
+    expect('trackDevelopment' in written).toBe(false);
+    expect(written.intro).toBe('keep me');
+    expect(written.updatedAt).toBeGreaterThan(1);
+  });
+
+  it('sets reviewer and development-tracking flags together', async () => {
+    const memberPath = `${membersPath(TEST_CTX.uid, TEST_CTX.generationId)}/m1`;
+    const store = fakeStore({ [memberPath]: member({ id: 'm1', name: 'Zed', mayBeReviewer: false }) });
+    const result = await setParticipation(store, TEST_CTX, { memberId: 'm1', mayBeReviewer: true, trackDevelopment: false });
+    expect(result.mayBeReviewer).toBe(true);
+    expect(result.trackDevelopment).toBe(false);
+    expect(result.mayBeReviewee).toBe(true);
+    const written = (store.dump())[memberPath] as MemberRecord;
+    expect(written.mayBeReviewer).toBe(true);
+    expect(written.trackDevelopment).toBe(false);
+    expect('mayBeReviewee' in written).toBe(false);
+  });
+
+  it('can turn a flag back on explicitly', async () => {
+    const memberPath = `${membersPath(TEST_CTX.uid, TEST_CTX.generationId)}/m1`;
+    const store = fakeStore({ [memberPath]: member({ id: 'm1', name: 'Zed', mayBeReviewee: false }) });
+    const result = await setParticipation(store, TEST_CTX, { memberId: 'm1', mayBeReviewee: true });
+    expect(result.mayBeReviewee).toBe(true);
+    expect(((store.dump())[memberPath] as MemberRecord).mayBeReviewee).toBe(true);
+  });
+
+  it('rejects a call with no flags, an unknown person, and a purged tombstone', async () => {
+    const memberPath = `${membersPath(TEST_CTX.uid, TEST_CTX.generationId)}/m9`;
+    const store = fakeStore({ [memberPath]: member({ id: 'm9', name: 'Ghost', lifecycle: 'purged' }) });
+    await expect(setParticipation(store, TEST_CTX, { memberId: 'm9' })).rejects.toThrow('nothing to update');
+    await expect(setParticipation(fakeStore(), TEST_CTX, { memberId: 'nope', mayBeReviewee: false })).rejects.toThrow('no person found');
+    await expect(setParticipation(store, TEST_CTX, { memberId: 'm9', mayBeReviewee: false })).rejects.toThrow('tombstone');
   });
 });

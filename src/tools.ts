@@ -19,6 +19,9 @@ export const READ_ONLY_TOOL_NAMES = [
 /** Registered only with LOOPCLOSER_MCP_ENABLE_WRITES=1 (REQ-MCP-001). */
 export const MUTATION_TOOL_NAMES = [
   'set_team',
+  'create_team',
+  'create_person',
+  'set_participation',
   'create_question_set',
   'update_question_set',
 ] as const;

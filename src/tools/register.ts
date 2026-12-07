@@ -15,7 +15,7 @@ import type { ProjectId } from '../config.js';
 import { MEMBER_TEAM_IDS_MAX, NOTEBOOK_SHORT_FIELD_MAX, NOTEBOOK_TEXT_FIELD_MAX, REVIEW_RATING_MAX, REVIEW_RATING_MIN_FLOOR, REVIEW_TARGET_MAX, REVIEWER_TARGET_MIN, REVIEW_TEMPLATE_QUESTIONS_MAX } from '../loopcloser/records.js';
 import { notebookDocPath } from '../loopcloser/paths.js';
 import { firestoreStore, resolveNotebookContext, type NotebookContext, type NotebookStore } from '../loopcloser/store.js';
-import { getPerson, listRoster, setTeam } from './rosterTools.js';
+import { createPerson, createTeam, getPerson, listRoster, setParticipation, setTeam } from './rosterTools.js';
 import { createQuestionSet, getQuestionSet, listQuestionSets, updateQuestionSet } from './questionSetTools.js';
 import { assignReviewers, createCycle, getCycle, getCycleProgress, listAssignments, listCycles, setCycleScope } from './cycleTools.js';
 
@@ -54,11 +54,22 @@ function errorResult(err: unknown) {
   return { content: [{ type: 'text' as const, text: message }], isError: true as const };
 }
 
+/** Shown when the active generation changed between call start and write. */
+const GENERATION_CHANGED_WARNING = 'the active notebook generation changed to {id} during this write; re-run the call to apply it to the current generation (re-resolve any team or question-set ids from list_roster / list_question_sets first, ids differ per generation)';
+/**
+ * Shown when the post-write generation check itself failed. The write has
+ * already landed, so this must surface as a warning, never as an error: an
+ * agent that retries a "failed" create writes a second copy.
+ */
+const GENERATION_CHECK_FAILED_WARNING = 'the write was applied, but the active notebook generation could not be re-checked afterwards; do not retry blindly: confirm the result with the matching list or get tool before retrying this call';
+
 /**
  * Mutations run against the generation resolved at call start; if a backup
  * restore or another device publishes a new active generation meanwhile,
  * the write would land in a superseded generation. Re-check the header
- * afterwards and surface a warning so the agent can re-run the call.
+ * afterwards and surface a warning so the agent can re-run the call. The
+ * check runs after the write, so its own failure is downgraded to a
+ * warning on the successful result.
  */
 async function withStoreForMutation<T extends object>(
   getStore: () => Promise<{ store: NotebookStore; ctx: NotebookContext }>,
@@ -66,14 +77,12 @@ async function withStoreForMutation<T extends object>(
 ): Promise<T & { warning?: string }> {
   const { store, ctx } = await getStore();
   const result = await fn(store, ctx);
-  const header = await store.getDoc<{ activeGenerationId?: string }>(notebookDocPath(ctx.uid));
-  if (header?.activeGenerationId && header.activeGenerationId !== ctx.generationId) {
-    return {
-      ...result,
-      warning: `the active notebook generation changed to ${header.activeGenerationId} during this write; re-run the call to apply it to the current generation`,
-    };
-  }
-  return result;
+  const warning = await store.getDoc<{ activeGenerationId?: string }>(notebookDocPath(ctx.uid))
+    .then((header) => (header?.activeGenerationId && header.activeGenerationId !== ctx.generationId
+      ? GENERATION_CHANGED_WARNING.replace('{id}', header.activeGenerationId)
+      : undefined))
+    .catch(() => GENERATION_CHECK_FAILED_WARNING);
+  return warning === undefined ? result : { ...result, warning };
 }
 
 const memberId = z.string().min(1);
@@ -130,6 +139,40 @@ export function registerTools(server: McpServer, deps: ToolDeps): void {
     { memberId, teamIds: z.array(z.string().min(1)).max(MEMBER_TEAM_IDS_MAX) },
     (args) =>
       withStoreForMutation(getStore, (store, ctx) => setTeam(store, ctx, args)).then(jsonResult).catch(errorResult)
+  );
+
+  server.tool(
+    'create_team',
+    'Create a team by name; if a team with that name already exists it is returned unchanged',
+    { name: z.string().min(1).max(NOTEBOOK_SHORT_FIELD_MAX) },
+    (args) =>
+      withStoreForMutation(getStore, (store, ctx) => createTeam(store, ctx, args)).then(jsonResult).catch(errorResult)
+  );
+
+  server.tool(
+    'create_person',
+    `Create an active person (optional email, role, and team ids from list_roster; max ${MEMBER_TEAM_IDS_MAX} teams, first is primary)`,
+    {
+      name: z.string().min(1).max(NOTEBOOK_SHORT_FIELD_MAX),
+      email: z.string().min(1).max(NOTEBOOK_SHORT_FIELD_MAX).optional(),
+      role: z.string().min(1).max(NOTEBOOK_SHORT_FIELD_MAX).optional(),
+      teamIds: z.array(z.string().min(1)).max(MEMBER_TEAM_IDS_MAX).optional(),
+    },
+    (args) =>
+      withStoreForMutation(getStore, (store, ctx) => createPerson(store, ctx, args)).then(jsonResult).catch(errorResult)
+  );
+
+  server.tool(
+    'set_participation',
+    "Set a person's participation flags (reviewee, reviewer, development tracking); flags not passed keep their stored value",
+    {
+      memberId,
+      mayBeReviewee: z.boolean().optional(),
+      mayBeReviewer: z.boolean().optional(),
+      trackDevelopment: z.boolean().optional(),
+    },
+    (args) =>
+      withStoreForMutation(getStore, (store, ctx) => setParticipation(store, ctx, args)).then(jsonResult).catch(errorResult)
   );
 
   server.tool(
