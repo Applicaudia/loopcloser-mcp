@@ -15,7 +15,7 @@ import { BASE_REVIEW_TEMPLATE_QUESTIONS } from '../loopcloser/baseTemplate.js';
 import { canonicalRoleKey } from '../loopcloser/roleKeys.js';
 import { McpValidationError, requireSafeId, requires, validateReviewAssignmentRecord, validateReviewCycleRecord, validateReviewTemplateRecord } from '../loopcloser/validators.js';
 import type { MemberRecord, ReviewAssignmentRecord, ReviewCycleRecord, ReviewQuestion, ReviewTemplateRecord, TeamRecord } from '../loopcloser/records.js';
-import type { NotebookStore, NotebookContext } from '../loopcloser/store.js';
+import { deleteField, type NotebookStore, type NotebookContext } from '../loopcloser/store.js';
 import { membersPath, reviewAssignmentsPath, reviewBundleMirrorsPath, reviewCyclesPath, reviewResponsesPath, reviewTemplatesPath, teamsPath } from '../loopcloser/paths.js';
 
 function cyclePath(ctx: NotebookContext, cycleId: string): string {
@@ -27,6 +27,7 @@ export interface CycleSummary {
   name: string;
   state: ReviewCycleRecord['state'];
   reviewerTarget?: number;
+  reviewerIntro?: string;
 }
 
 export async function listCycles(store: NotebookStore, ctx: NotebookContext): Promise<CycleSummary[]> {
@@ -37,6 +38,7 @@ export async function listCycles(store: NotebookStore, ctx: NotebookContext): Pr
       name: cycle.name,
       state: cycle.state,
       reviewerTarget: cycle.reviewerTarget,
+      ...(cycle.reviewerIntro !== undefined ? { reviewerIntro: cycle.reviewerIntro } : {}),
     }))
     .sort((a, b) => (b.id.localeCompare(a.id)));
 }
@@ -120,6 +122,7 @@ export interface CreateCycleArgs {
   name: string;
   reviewerTarget?: number;
   defaultQuestionSetId?: string;
+  reviewerIntro?: string;
 }
 
 export async function createCycle(store: NotebookStore, ctx: NotebookContext, args: CreateCycleArgs): Promise<ReviewCycleRecord> {
@@ -130,6 +133,7 @@ export async function createCycle(store: NotebookStore, ctx: NotebookContext, ar
     state: 'draft',
     ...(args.reviewerTarget !== undefined ? { reviewerTarget: args.reviewerTarget } : {}),
     ...(args.defaultQuestionSetId !== undefined ? { defaultQuestionSetId: args.defaultQuestionSetId } : {}),
+    ...(args.reviewerIntro !== undefined ? { reviewerIntro: args.reviewerIntro } : {}),
     revieweeOverrides: [],
     createdAt: now,
     updatedAt: now,
@@ -148,6 +152,7 @@ export interface SetCycleScopeArgs {
   roleQuestionSetMappings?: Record<string, string>;
   revieweeQuestionSetOverrides?: Record<string, string>;
   defaultQuestionSetId?: string;
+  reviewerIntro?: string | null;
 }
 
 /** Draft-only scope mutation: launched cycles are configured in-app. */
@@ -157,8 +162,8 @@ export async function setCycleScope(store: NotebookStore, ctx: NotebookContext, 
   requires(
     args.reviewerTarget !== undefined || args.teamReviewerRules !== undefined ||
       args.roleQuestionSetMappings !== undefined || args.revieweeQuestionSetOverrides !== undefined ||
-      args.defaultQuestionSetId !== undefined,
-    'nothing to update: pass reviewerTarget, teamReviewerRules, roleQuestionSetMappings, revieweeQuestionSetOverrides, or defaultQuestionSetId'
+      args.defaultQuestionSetId !== undefined || args.reviewerIntro !== undefined,
+    'nothing to update: pass reviewerTarget, teamReviewerRules, roleQuestionSetMappings, revieweeQuestionSetOverrides, defaultQuestionSetId, or reviewerIntro'
   );
   // Cheap local validation before any store traffic.
   const candidate = validateReviewCycleRecord({
@@ -168,6 +173,7 @@ export async function setCycleScope(store: NotebookStore, ctx: NotebookContext, 
     ...(args.roleQuestionSetMappings !== undefined ? { roleQuestionSetMappings: args.roleQuestionSetMappings } : {}),
     ...(args.revieweeQuestionSetOverrides !== undefined ? { revieweeQuestionSetOverrides: args.revieweeQuestionSetOverrides } : {}),
     ...(args.defaultQuestionSetId !== undefined ? { defaultQuestionSetId: args.defaultQuestionSetId } : {}),
+    ...(args.reviewerIntro !== undefined ? { reviewerIntro: args.reviewerIntro === null ? undefined : args.reviewerIntro } : {}),
     updatedAt: Date.now(),
   });
   // Referential checks after cheap validation, before the write.
@@ -194,6 +200,9 @@ export async function setCycleScope(store: NotebookStore, ctx: NotebookContext, 
   if (args.roleQuestionSetMappings !== undefined) patch.roleQuestionSetMappings = candidate.roleQuestionSetMappings;
   if (args.revieweeQuestionSetOverrides !== undefined) patch.revieweeQuestionSetOverrides = candidate.revieweeQuestionSetOverrides;
   if (args.defaultQuestionSetId !== undefined) patch.defaultQuestionSetId = candidate.defaultQuestionSetId;
+  if (args.reviewerIntro !== undefined) {
+    patch.reviewerIntro = candidate.reviewerIntro !== undefined ? candidate.reviewerIntro : deleteField();
+  }
   await store.updateFields(cyclePath(ctx, args.cycleId), patch);
   return candidate;
 }

@@ -2,7 +2,7 @@
 import { fakeStore, TEST_CTX } from './fakeStore.js';
 import { assignReviewers, createCycle, getCycle, getCycleProgress, listAssignments, listCycles, setCycleScope } from '../tools/cycleTools.js';
 import { McpValidationError } from '../loopcloser/validators.js';
-import { REVIEWEE_QUESTION_SET_OVERRIDES_MAX_ENTRIES } from '../loopcloser/records.js';
+import { REVIEW360_INTRO_MAX, REVIEWEE_QUESTION_SET_OVERRIDES_MAX_ENTRIES } from '../loopcloser/records.js';
 import type { ReviewAssignmentRecord, ReviewCycleRecord, ReviewTemplateRecord } from '../loopcloser/records.js';
 import { membersPath, reviewAssignmentsPath, reviewCyclesPath, reviewResponsesPath, reviewTemplatesPath, teamsPath } from '../loopcloser/paths.js';
 
@@ -48,13 +48,16 @@ describe('cycle reads', () => {
     const base = reviewCyclesPath(TEST_CTX.uid, TEST_CTX.generationId);
     const store = fakeStore({
       [`${base}/c2`]: cycle({ id: 'c2' }),
-      [`${base}/c1`]: cycle({ id: 'c1', state: 'collecting', reviewerTarget: 3 }),
+      [`${base}/c1`]: cycle({ id: 'c1', state: 'collecting', reviewerTarget: 3, reviewerIntro: 'Please be candid.' }),
     });
     const summaries = await listCycles(store, TEST_CTX);
     expect(summaries.map((c) => c.id)).toEqual(['c2', 'c1']);
+    expect(summaries[0]!.reviewerIntro).toBeUndefined();
     expect(summaries[1]!.state).toBe('collecting');
+    expect(summaries[1]!.reviewerIntro).toBe('Please be candid.');
     const full = await getCycle(store, TEST_CTX, 'c1');
     expect(full.reviewerTarget).toBe(3);
+    expect(full.reviewerIntro).toBe('Please be candid.');
     await expect(getCycle(store, TEST_CTX, 'nope')).rejects.toBeInstanceOf(McpValidationError);
   });
 
@@ -103,6 +106,23 @@ describe('create_cycle', () => {
     const store = fakeStore({});
     await expect(createCycle(store, TEST_CTX, { name: 'X', defaultQuestionSetId: 'ghost' })).rejects.toThrow('no question set found');
     expect(Object.keys(store.dump())).toHaveLength(0);
+  });
+
+  it('stores trimmed reviewerIntro, omits blank intro, and rejects over-cap intro', async () => {
+    const base = reviewCyclesPath(TEST_CTX.uid, TEST_CTX.generationId);
+    const store = fakeStore({});
+    const withIntro = await createCycle(store, TEST_CTX, { name: 'H1 360', reviewerIntro: '  Share specific examples.  ' });
+    expect(withIntro.reviewerIntro).toBe('Share specific examples.');
+    expect((store.dump()[`${base}/${withIntro.id}`] as ReviewCycleRecord).reviewerIntro).toBe('Share specific examples.');
+
+    const withBlank = await createCycle(store, TEST_CTX, { name: 'H2 360', reviewerIntro: '   \n\t  ' });
+    expect(withBlank.reviewerIntro).toBeUndefined();
+    expect('reviewerIntro' in (store.dump()[`${base}/${withBlank.id}`] as ReviewCycleRecord)).toBe(false);
+
+    await expect(
+      createCycle(store, TEST_CTX, { name: 'Too Long', reviewerIntro: 'a'.repeat(REVIEW360_INTRO_MAX + 1) })
+    ).rejects.toThrow(`exceeds the ${REVIEW360_INTRO_MAX}-character cap`);
+    expect(Object.keys(store.dump())).toHaveLength(2);
   });
 });
 
@@ -172,6 +192,36 @@ describe('set_cycle_scope', () => {
     const oversized: Record<string, string> = {};
     for (let i = 0; i < REVIEWEE_QUESTION_SET_OVERRIDES_MAX_ENTRIES + 1; i++) oversized[`m${i}`] = 'tpl_1';
     await expect(setCycleScope(store, TEST_CTX, { cycleId: 'c1', revieweeQuestionSetOverrides: oversized })).rejects.toThrow('capped at 200');
+  });
+
+  it('sets, preserves, clears (null or blank), and caps reviewerIntro', async () => {
+    const path = `${reviewCyclesPath(TEST_CTX.uid, TEST_CTX.generationId)}/c1`;
+    const store = fakeStore({ [path]: cycle({ id: 'c1' }) });
+
+    const setRes = await setCycleScope(store, TEST_CTX, { cycleId: 'c1', reviewerIntro: '  Focus on Q3 impact.  ' });
+    expect(setRes.reviewerIntro).toBe('Focus on Q3 impact.');
+    expect((store.dump()[path] as ReviewCycleRecord).reviewerIntro).toBe('Focus on Q3 impact.');
+
+    // Omitting reviewerIntro preserves the existing value.
+    const keepRes = await setCycleScope(store, TEST_CTX, { cycleId: 'c1', reviewerTarget: 4 });
+    expect(keepRes.reviewerIntro).toBe('Focus on Q3 impact.');
+    expect((store.dump()[path] as ReviewCycleRecord).reviewerIntro).toBe('Focus on Q3 impact.');
+
+    // Passing null clears reviewerIntro.
+    const clearNullRes = await setCycleScope(store, TEST_CTX, { cycleId: 'c1', reviewerIntro: null });
+    expect(clearNullRes.reviewerIntro).toBeUndefined();
+    expect('reviewerIntro' in (store.dump()[path] as ReviewCycleRecord)).toBe(false);
+
+    // Passing whitespace-only also clears reviewerIntro.
+    await setCycleScope(store, TEST_CTX, { cycleId: 'c1', reviewerIntro: 'Temporary intro' });
+    const clearBlankRes = await setCycleScope(store, TEST_CTX, { cycleId: 'c1', reviewerIntro: '   ' });
+    expect(clearBlankRes.reviewerIntro).toBeUndefined();
+    expect('reviewerIntro' in (store.dump()[path] as ReviewCycleRecord)).toBe(false);
+
+    // Over-cap string fails validation before writing.
+    await expect(
+      setCycleScope(store, TEST_CTX, { cycleId: 'c1', reviewerIntro: 'x'.repeat(REVIEW360_INTRO_MAX + 1) })
+    ).rejects.toThrow(`exceeds the ${REVIEW360_INTRO_MAX}-character cap`);
   });
 });
 

@@ -18,6 +18,7 @@ import {
   TEAM_REVIEWER_RULES_MAX_ENTRIES,
   NOTEBOOK_TEXT_FIELD_MAX,
   REVIEW360_ID_LIST_JOIN_MAX,
+  REVIEW360_INTRO_MAX,
   REVIEW_TARGET_MAX,
   REVIEWER_TARGET_MIN,
   REVIEW_RATING_MAX,
@@ -189,7 +190,7 @@ export function normalizeMemberTeamFields(
 }
 
 /** Rules-mirrored key allowlist for reviewCycles (upstream REVIEW360_ALLOWED_KEYS.reviewCycles). */
-export const CYCLE_ALLOWED_KEYS = ['id', 'name', 'policyId', 'state', 'reviewerTarget', 'teamReviewerRules', 'roleQuestionSetMappings', 'revieweeQuestionSetOverrides', 'defaultQuestionSetId', 'revieweeOverrides', 'launchedAt', 'closedAt', 'dueDate', 'reminderCadence', 'autoCloseAtDue', 'remindersSent', 'lastReminderAt', 'createdAt', 'updatedAt'] as const;
+export const CYCLE_ALLOWED_KEYS = ['id', 'name', 'policyId', 'state', 'reviewerTarget', 'teamReviewerRules', 'roleQuestionSetMappings', 'revieweeQuestionSetOverrides', 'defaultQuestionSetId', 'reviewerIntro', 'revieweeOverrides', 'launchedAt', 'closedAt', 'dueDate', 'reminderCadence', 'autoCloseAtDue', 'remindersSent', 'lastReminderAt', 'createdAt', 'updatedAt'] as const;
 
 /** Rules-mirrored key allowlist for assignments (upstream REVIEW360_ALLOWED_KEYS.assignments). */
 export const ASSIGNMENT_ALLOWED_KEYS = ['id', 'cycleId', 'reviewerMemberId', 'revieweeMemberId', 'locked', 'origin', 'delivery', 'response', 'questions', 'manualFeedback', 'sentAt', 'completedAt', 'createdAt', 'updatedAt'] as const;
@@ -272,6 +273,18 @@ export function validateReviewCycleRecord(record: ReviewCycleRecord): ReviewCycl
     record = {
       ...record,
       defaultQuestionSetId: requireSafeId(requireShortString(record.defaultQuestionSetId, 'defaultQuestionSetId'), 'defaultQuestionSetId'),
+    };
+  }
+  if (record.reviewerIntro !== undefined) {
+    requires(typeof record.reviewerIntro === 'string', 'reviewerIntro must be a string when present');
+    const trimmedIntro = record.reviewerIntro.trim();
+    requires(
+      trimmedIntro.length <= REVIEW360_INTRO_MAX,
+      `reviewerIntro exceeds the ${REVIEW360_INTRO_MAX}-character cap`
+    );
+    record = {
+      ...record,
+      reviewerIntro: trimmedIntro.length > 0 ? trimmedIntro : undefined,
     };
   }
   requires(CYCLE_STATES.includes(record.state), 'cycle state is invalid');

@@ -12,7 +12,7 @@ import { z } from 'zod';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { establishSession, type SessionHandle } from '../auth/firebaseSession.js';
 import type { ProjectId } from '../config.js';
-import { MEMBER_TEAM_IDS_MAX, NOTEBOOK_SHORT_FIELD_MAX, NOTEBOOK_TEXT_FIELD_MAX, REVIEW_RATING_MAX, REVIEW_RATING_MIN_FLOOR, REVIEW_TARGET_MAX, REVIEWER_TARGET_MIN, REVIEW_TEMPLATE_QUESTIONS_MAX } from '../loopcloser/records.js';
+import { MEMBER_TEAM_IDS_MAX, NOTEBOOK_SHORT_FIELD_MAX, NOTEBOOK_TEXT_FIELD_MAX, REVIEW360_INTRO_MAX, REVIEW_RATING_MAX, REVIEW_RATING_MIN_FLOOR, REVIEW_TARGET_MAX, REVIEWER_TARGET_MIN, REVIEW_TEMPLATE_QUESTIONS_MAX } from '../loopcloser/records.js';
 import { notebookDocPath } from '../loopcloser/paths.js';
 import { firestoreStore, resolveNotebookContext, type NotebookContext, type NotebookStore } from '../loopcloser/store.js';
 import { createPerson, createTeam, getPerson, listRoster, setParticipation, setTeam } from './rosterTools.js';
@@ -120,7 +120,7 @@ export function registerTools(server: McpServer, deps: ToolDeps): void {
     getStore().then(({ store, ctx }) => listCycles(store, ctx)).then(jsonResult).catch(errorResult)
   );
 
-  server.tool('get_cycle', 'Get one 360 review cycle: scope (reviewer target, team reviewer rules, question set mappings), state, overrides', { cycleId: z.string().min(1) }, (args) =>
+  server.tool('get_cycle', 'Get one 360 review cycle: scope (reviewer target, team reviewer rules, question set mappings), reviewer intro, state, overrides', { cycleId: z.string().min(1) }, (args) =>
     getStore().then(({ store, ctx }) => getCycle(store, ctx, args.cycleId)).then(jsonResult).catch(errorResult)
   );
 
@@ -190,11 +190,12 @@ export function registerTools(server: McpServer, deps: ToolDeps): void {
 
   server.tool(
     'create_cycle',
-    'Create a 360 review cycle in draft state (name required; optional reviewer target and default question set id)',
+    'Create a 360 review cycle in draft state (name required; optional reviewer target, default question set id, and reviewer intro)',
     {
       name: z.string().min(1).max(NOTEBOOK_SHORT_FIELD_MAX),
       reviewerTarget: z.number().int().min(REVIEWER_TARGET_MIN).max(REVIEW_TARGET_MAX).optional(),
       defaultQuestionSetId: z.string().min(1).optional(),
+      reviewerIntro: z.string().max(REVIEW360_INTRO_MAX).optional(),
     },
     (args) =>
       withStoreForMutation(getStore, (store, ctx) => createCycle(store, ctx, args)).then(jsonResult).catch(errorResult)
@@ -202,7 +203,7 @@ export function registerTools(server: McpServer, deps: ToolDeps): void {
 
   server.tool(
     'set_cycle_scope',
-    'Set 360 draft-cycle scope: reviewer target, team-to-team reviewer rules, role question set mappings, per-reviewee question set overrides, default question set; draft cycles only',
+    'Set 360 draft-cycle scope: reviewer target, team-to-team reviewer rules, role question set mappings, per-reviewee question set overrides, default question set, reviewer intro (null or blank clears); draft cycles only',
     {
       cycleId: z.string().min(1),
       reviewerTarget: z.number().int().min(REVIEWER_TARGET_MIN).max(REVIEW_TARGET_MAX).optional(),
@@ -210,6 +211,7 @@ export function registerTools(server: McpServer, deps: ToolDeps): void {
       roleQuestionSetMappings: z.record(z.string().min(1), z.string().min(1)).optional(),
       revieweeQuestionSetOverrides: z.record(z.string().min(1), z.string().min(1)).optional(),
       defaultQuestionSetId: z.string().min(1).optional(),
+      reviewerIntro: z.string().max(REVIEW360_INTRO_MAX).nullable().optional(),
     },
     (args) =>
       withStoreForMutation(getStore, (store, ctx) => setCycleScope(store, ctx, args)).then(jsonResult).catch(errorResult)

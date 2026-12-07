@@ -113,6 +113,8 @@ export interface ReviewCycleRecord {
   revieweeQuestionSetOverrides?: Record<string, string>;
   /** Fallback question set id for unmapped roles. */
   defaultQuestionSetId?: string;
+  /** Optional manager-authored intro shown to reviewers (trimmed, <= REVIEW360_INTRO_MAX). */
+  reviewerIntro?: string;
   revieweeOverrides: ReviewCycleOverride[];
   launchedAt?: number;
   closedAt?: number;
@@ -148,3 +150,5 @@ export const REVIEW360_ID_LIST_JOIN_MAX = 2000;
 export const TEAM_REVIEWER_RULES_MAX_ENTRIES = 200;
 export const ROLE_QUESTION_SET_MAPPINGS_MAX_ENTRIES = 200;
 export const REVIEWEE_QUESTION_SET_OVERRIDES_MAX_ENTRIES = 200;
+/** Cap for manager-authored reviewer intro text on a review cycle (upstream SSOT). */
+export const REVIEW360_INTRO_MAX = 1500;
