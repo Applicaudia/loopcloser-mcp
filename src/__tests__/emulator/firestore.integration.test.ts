@@ -196,6 +196,8 @@ maybeDescribe('MCP tool logic against the Firestore emulator (rules enforced)', 
       // Ink entries carry the marker and may have empty markdown content.
       entry('ent-2', '2026-11-02', { ink: true, content: '' }),
       entry('ent-3', '2026-11-03'),
+      // Real notebooks store full ISO timestamps as well as bare dates.
+      entry('ent-ts', '2026-11-04T09:30:00.000Z'),
       // Note entries (page-id memberId, never a person) and another person's entry never surface.
       entry('ent-note', '2026-11-06', { entryType: 'note', memberId: 'page-abc' }),
       entry('ent-other', '2026-11-05', { memberId: 'mem-bob' }),
@@ -205,19 +207,22 @@ maybeDescribe('MCP tool logic against the Firestore emulator (rules enforced)', 
     }
 
     const page = await listPersonEntries(owner.store, ctx, { memberId: 'mem-carol' });
-    expect(page.entries.map((entry) => entry.id)).toEqual(['ent-3', 'ent-2', 'ent-1']);
-    expect(page.entries[1]?.ink).toBe(true);
-    expect(page.entries[1]?.content).toBe('');
+    expect(page.entries.map((entry) => entry.id)).toEqual(['ent-ts', 'ent-3', 'ent-2', 'ent-1']);
+    expect(page.entries[2]?.ink).toBe(true);
+    expect(page.entries[2]?.content).toBe('');
     expect(page.hasMore).toBe(false);
 
     const windowed = await listPersonEntries(owner.store, ctx, { memberId: 'mem-carol', from: '2026-11-01', to: '2026-11-02' });
     expect(windowed.entries.map((entry) => entry.id)).toEqual(['ent-2', 'ent-1']);
+    // A timestamped entry ON an inclusive bound day belongs to the window.
+    const dayWindow = await listPersonEntries(owner.store, ctx, { memberId: 'mem-carol', from: '2026-11-04', to: '2026-11-04' });
+    expect(dayWindow.entries.map((entry) => entry.id)).toEqual(['ent-ts']);
 
     const page1 = await listPersonEntries(owner.store, ctx, { memberId: 'mem-carol', limit: 2 });
-    expect(page1.entries.map((entry) => entry.id)).toEqual(['ent-3', 'ent-2']);
-    expect(page1.oldestDateReturned).toBe('2026-11-02');
+    expect(page1.entries.map((entry) => entry.id)).toEqual(['ent-ts', 'ent-3']);
+    expect(page1.oldestDateReturned).toBe('2026-11-03');
     const page2 = await listPersonEntries(owner.store, ctx, { memberId: 'mem-carol', limit: 2, before: page1.oldestDateReturned! });
-    expect(page2.entries.map((entry) => entry.id)).toEqual(['ent-1']);
+    expect(page2.entries.map((entry) => entry.id)).toEqual(['ent-2', 'ent-1']);
     expect(page2.hasMore).toBe(false);
 
     await expect(listPersonEntries(owner.store, ctx, { memberId: 'mem-ghost' })).rejects.toBeInstanceOf(McpValidationError);

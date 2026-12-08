@@ -7,11 +7,14 @@
  *
  * Pagination: the primary cursor is the date-only `before` bound (exclusive),
  * and pages end on a date-group boundary so a date-only continuation neither
- * skips nor repeats same-date entries. When the FIRST date group alone
- * exceeds the page (limit or response budget), no date-only cursor can
- * continue within that date, so the result also carries `oldestEntryId` and
- * a warning: passing before=<oldestDateReturned> together with
- * beforeEntryId=<oldestEntryId> resumes exactly after the last returned
+ * skips nor repeats same-date entries. Stored entry dates come in both bare
+ * YYYY-MM-DD and full ISO timestamp shapes (prod-verified), so day-granular
+ * from/to bounds and bare-date before cursors compare the day prefix, while
+ * the verbatim continuation cursor keeps raw timestamp precision. When the
+ * FIRST date group alone exceeds the page (limit or response budget), no
+ * date-only cursor can continue within that date, so the result also carries
+ * `oldestEntryId` and a warning: passing before=<oldestDateReturned> together
+ * with beforeEntryId=<oldestEntryId> resumes exactly after the last returned
  * entry, keeping every entry reachable.
  *
  * The response budget is a soft cap: the FIRST entry of a page is returned
@@ -25,7 +28,7 @@
  * nothing.
  */
 import { Buffer } from 'node:buffer';
-import { ENTRY_TYPE_MEETING, type MeetingEntryRecord, type MemberRecord } from '../loopcloser/records.js';
+import { ENTRY_TYPE_MEETING, NOTEBOOK_SHORT_FIELD_MAX, type MeetingEntryRecord, type MemberRecord } from '../loopcloser/records.js';
 import { entriesPath, membersPath } from '../loopcloser/paths.js';
 import { McpValidationError, requireSafeId, requires } from '../loopcloser/validators.js';
 import type { NotebookContext, NotebookStore } from '../loopcloser/store.js';
@@ -35,8 +38,24 @@ export const ENTRIES_DEFAULT_LIMIT = 20;
 /** Hard input cap; the response budget below cuts earlier when content is large. */
 export const ENTRIES_MAX_LIMIT = 100;
 
-/** Stored dates are zero-padded ISO calendar dates (shared schema), so bounds and cursor are plain string comparisons. */
+/** Bare YYYY-MM-DD shape for caller-supplied bounds and cursors (stored dates may also be full ISO timestamps). */
 const ISO_DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
+/** Full ISO timestamp prefix (e.g. 2026-11-17T12:13:00.000Z): accepted for the verbatim continuation cursor. */
+const ISO_TIMESTAMP_PREFIX_PATTERN = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/;
+
+/**
+ * Caller-supplied date value. from/to bounds are day-granular (bare dates);
+ * the before cursor additionally accepts the verbatim oldestDateReturned
+ * shape, which in prod notebooks is a full ISO timestamp. The length cap
+ * mirrors the rules cap on stored date strings.
+ */
+function requireOptionalDate(value: string | undefined, label: string, allowTimestamp: boolean): string | undefined {
+  if (value === undefined) return undefined;
+  const valid = ISO_DATE_PATTERN.test(value)
+    || (allowTimestamp && value.length <= NOTEBOOK_SHORT_FIELD_MAX && ISO_TIMESTAMP_PREFIX_PATTERN.test(value));
+  requires(valid, `${label} must be an ISO date string (YYYY-MM-DD) or the verbatim oldestDateReturned`);
+  return value;
+}
 
 /**
  * MCP text-content budget (64 KiB) with a reserve for the JSON envelope
@@ -44,6 +63,14 @@ const ISO_DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
  */
 const MCP_TEXT_BUDGET_BYTES = 64 * 1024;
 const RESPONSE_ENVELOPE_RESERVE_BYTES = 1024;
+
+/**
+ * Day prefix of a stored entry date. Prod notebooks store BOTH shapes (the
+ * app schema documents bare YYYY-MM-DD, real records carry full ISO
+ * timestamps like 2026-11-17T12:13:00.000Z), so day-granular bounds compare
+ * the prefix while the continuation cursor keeps raw precision.
+ */
+const entryDay = (date: string): string => date.slice(0, 10);
 
 /** Shown when the page had to split the FIRST date group: only the id-refined cursor can continue within one date. */
 const SPLIT_DATE_GROUP_WARNING =
@@ -85,12 +112,6 @@ export interface PersonEntryPage {
 /** Newest first; the id tiebreak keeps same-date pages deterministic across calls. */
 const newestFirst = (a: MeetingEntryRecord, b: MeetingEntryRecord): number =>
   b.date.localeCompare(a.date) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
-
-function requireOptionalIsoDate(value: string | undefined, label: string): string | undefined {
-  if (value === undefined) return undefined;
-  requires(ISO_DATE_PATTERN.test(value), `${label} must be an ISO date string (YYYY-MM-DD)`);
-  return value;
-}
 
 /**
  * Person guard with get_person semantics: unknown ids (which includes
@@ -137,9 +158,9 @@ export async function listPersonEntries(
   args: ListPersonEntriesArgs,
 ): Promise<PersonEntryPage> {
   requireSafeId(args.memberId, 'memberId');
-  const from = requireOptionalIsoDate(args.from, 'from');
-  const to = requireOptionalIsoDate(args.to, 'to');
-  const before = requireOptionalIsoDate(args.before, 'before');
+  const from = requireOptionalDate(args.from, 'from', false);
+  const to = requireOptionalDate(args.to, 'to', false);
+  const before = requireOptionalDate(args.before, 'before', true);
   if (args.beforeEntryId !== undefined) {
     requireSafeId(args.beforeEntryId, 'beforeEntryId');
     requires(before !== undefined, 'beforeEntryId requires before');
@@ -154,22 +175,30 @@ export async function listPersonEntries(
 
   await requireExistingPerson(store, ctx, args.memberId);
   const allEntries = await store.listDocs<MeetingEntryRecord>(entriesPath(ctx.uid, ctx.generationId));
-  // `before` is an exclusive date bound; with beforeEntryId, entries already
-  // returned at that exact date (ids up to the last returned id) are
-  // excluded too, so the cursor resumes mid-date without duplicates.
+  // `before` is an exclusive bound with two shapes: a bare YYYY-MM-DD
+  // excludes the whole day (callers pass the day after their window), while
+  // a verbatim continuation cursor (oldestDateReturned, possibly a full ISO
+  // timestamp) compares raw strings, refined by beforeEntryId within the
+  // exact same stored date string so the cursor resumes mid-date without
+  // duplicates.
   const isAfterCursor = (entry: MeetingEntryRecord): boolean => {
     if (before === undefined) return false;
+    if (beforeEntryId === undefined && ISO_DATE_PATTERN.test(before)) {
+      return entryDay(entry.date) >= before;
+    }
     if (entry.date > before) return true;
     if (entry.date < before) return false;
-    // date === before: the exclusive bound excludes the whole date unless
-    // the id-refined cursor resumes inside it (ids above the last returned id stay).
+    // date === before: the exclusive bound excludes the whole date class
+    // unless the id-refined cursor resumes inside it (ids above the last returned id stay).
     return beforeEntryId === undefined || entry.id <= beforeEntryId;
   };
   const inBounds = (entry: MeetingEntryRecord): boolean =>
     entry.entryType === ENTRY_TYPE_MEETING
     && entry.memberId === args.memberId
-    && (from === undefined || entry.date >= from)
-    && (to === undefined || entry.date <= to)
+    // Day-granular inclusive bounds: a timestamped entry ON the from/to day
+    // belongs to the window.
+    && (from === undefined || entryDay(entry.date) >= from)
+    && (to === undefined || entryDay(entry.date) <= to)
     && !isAfterCursor(entry);
   const matched = allEntries.filter(inBounds).sort(newestFirst);
 

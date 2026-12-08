@@ -187,6 +187,53 @@ describe('list_person_entries', () => {
     expect(all).toEqual(['x1', 'x2', 'x3']);
   });
 
+  it('treats timestamp-shaped stored dates as belonging to their day for from/to bounds', async () => {
+    const store = storeWith([
+      entry({ id: 'ts-before', date: '2026-11-29T18:30:00.000Z' }),
+      entry({ id: 'ts-on-to-day', date: '2026-11-30T10:00:00.000Z' }),
+      entry({ id: 'ts-after', date: '2026-12-01T09:00:00.000Z' }),
+    ]);
+    // The inclusive to boundary must include a timestamped entry ON the to day.
+    const windowed = await listPersonEntries(store, TEST_CTX, { memberId: 'm1', from: '2026-11-30', to: '2026-11-30' });
+    expect(ids(windowed)).toEqual(['ts-on-to-day']);
+    const upTo = await listPersonEntries(store, TEST_CTX, { memberId: 'm1', to: '2026-11-30' });
+    expect(ids(upTo)).toEqual(['ts-on-to-day', 'ts-before']);
+    const bareBefore = await listPersonEntries(store, TEST_CTX, { memberId: 'm1', before: '2026-11-30' });
+    expect(ids(bareBefore)).toEqual(['ts-before']);
+  });
+
+  it('continues through timestamped pages with the verbatim cursor and resolves identical-timestamp collisions via beforeEntryId', async () => {
+    const store = storeWith([
+      entry({ id: 'x1', date: '2026-11-17T12:13:00.000Z' }),
+      entry({ id: 'x2', date: '2026-11-17T12:13:00.000Z' }),
+      entry({ id: 'ts-earlier', date: '2026-11-17T09:00:00.000Z' }),
+      entry({ id: 's1', date: '2026-11-16' }),
+    ]);
+    // Distinct timestamps inside one day page gaplessly without a warning.
+    const page1 = await listPersonEntries(store, TEST_CTX, { memberId: 'm1', limit: 2 });
+    expect(ids(page1)).toEqual(['x1', 'x2']);
+    expect(page1.hasMore).toBe(true);
+    expect(page1.warning).toBeUndefined();
+    expect(page1.oldestDateReturned).toBe('2026-11-17T12:13:00.000Z');
+    const page2 = await listPersonEntries(store, TEST_CTX, { memberId: 'm1', limit: 2, before: page1.oldestDateReturned! });
+    expect(ids(page2)).toEqual(['ts-earlier', 's1']);
+    expect(page2.hasMore).toBe(false);
+    // Identical timestamps are a raw collision: warning + id-refined resume.
+    const head = await listPersonEntries(store, TEST_CTX, { memberId: 'm1', limit: 1 });
+    expect(ids(head)).toEqual(['x1']);
+    expect(head.warning).toContain('beforeEntryId');
+    const resumed = await listPersonEntries(store, TEST_CTX, {
+      memberId: 'm1', limit: 1, before: head.oldestDateReturned!, beforeEntryId: head.oldestEntryId!,
+    });
+    expect(ids(resumed)).toEqual(['x2']);
+    const tail = await listPersonEntries(store, TEST_CTX, {
+      memberId: 'm1', limit: 2, before: resumed.oldestDateReturned!, beforeEntryId: resumed.oldestEntryId!,
+    });
+    expect(ids(tail)).toEqual(['ts-earlier', 's1']);
+    const all = [...page1.entries, ...page2.entries].map((entry) => entry.id);
+    expect(all).toEqual(['x1', 'x2', 'ts-earlier', 's1']);
+  });
+
   it('rejects beforeEntryId without before', async () => {
     const store = storeWith([entry({ id: 'e1', date: '2026-01-01' })]);
     await expect(listPersonEntries(store, TEST_CTX, { memberId: 'm1', beforeEntryId: 'e1' })).rejects.toThrow('beforeEntryId requires before');
