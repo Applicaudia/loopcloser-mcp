@@ -24,6 +24,7 @@ On the first tool call your browser opens for Google sign-in (once; the refresh 
 Read-only (always registered):
 
 - `list_roster` / `get_person`: people with teams, roles, participation flags, plus the team id/name map
+- `list_person_entries`: a person's 1:1 meeting entries, newest first, with full content (inclusive from/to date bounds, `limit`, continuation via `before` = `oldestDateReturned`, adding `beforeEntryId` = `oldestEntryId` when a warning reports a split date; ink entries are flagged with `ink: true` and returned even when their markdown body is empty)
 - `list_question_sets` / `get_question_set`: 360 question sets with full question lists
 - `list_cycles` / `get_cycle` / `list_assignments` / `get_cycle_progress`: review cycles, reviewer-reviewee assignments, derived progress (delivery/response tallies, per-reviewer bundle mirrors, recorded responses)
 

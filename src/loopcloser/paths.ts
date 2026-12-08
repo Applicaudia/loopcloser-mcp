@@ -6,6 +6,7 @@
  */
 export const NOTEBOOKS_COLLECTION = 'notebooks';
 export const GENERATIONS_COLLECTION = 'generations';
+export const ENTRIES_COLLECTION = 'entries';
 
 export function notebookDocPath(uid: string): string {
   return `${NOTEBOOKS_COLLECTION}/${uid}`;
@@ -21,6 +22,10 @@ export function membersPath(uid: string, generationId: string): string {
 
 export function teamsPath(uid: string, generationId: string): string {
   return `${generationPath(uid, generationId)}/teams`;
+}
+
+export function entriesPath(uid: string, generationId: string): string {
+  return `${generationPath(uid, generationId)}/${ENTRIES_COLLECTION}`;
 }
 
 export function reviewTemplatesPath(uid: string, generationId: string): string {

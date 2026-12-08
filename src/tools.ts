@@ -12,6 +12,7 @@ export const READ_ONLY_TOOL_NAMES = [
   HEALTH_TOOL_NAME,
   'list_roster',
   'get_person',
+  'list_person_entries',
   'list_question_sets',
   'get_question_set',
 ] as const;

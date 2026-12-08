@@ -16,6 +16,7 @@ import { MEMBER_TEAM_IDS_MAX, NOTEBOOK_SHORT_FIELD_MAX, NOTEBOOK_TEXT_FIELD_MAX,
 import { notebookDocPath } from '../loopcloser/paths.js';
 import { firestoreStore, resolveNotebookContext, type NotebookContext, type NotebookStore } from '../loopcloser/store.js';
 import { createPerson, createTeam, getPerson, listRoster, setParticipation, setTeam } from './rosterTools.js';
+import { ENTRIES_DEFAULT_LIMIT, ENTRIES_MAX_LIMIT, listPersonEntries } from './entryTools.js';
 import { createQuestionSet, getQuestionSet, listQuestionSets, updateQuestionSet } from './questionSetTools.js';
 import { assignReviewers, createCycle, getCycle, getCycleProgress, listAssignments, listCycles, setCycleScope } from './cycleTools.js';
 
@@ -106,6 +107,21 @@ export function registerTools(server: McpServer, deps: ToolDeps): void {
 
   server.tool('get_person', 'Get one person by id: teams, role, participation flags', { memberId }, (args) =>
     getStore().then(({ store, ctx }) => getPerson(store, ctx, args.memberId)).then(jsonResult).catch(errorResult)
+  );
+
+  server.tool(
+    'list_person_entries',
+    `List a person's 1:1 meeting entries, newest first, with full content (optional inclusive from/to ISO dates, limit default ${ENTRIES_DEFAULT_LIMIT} max ${ENTRIES_MAX_LIMIT}); continue with before=oldestDateReturned, adding beforeEntryId=oldestEntryId when a warning reports a split date`,
+    {
+      memberId,
+      from: z.string().min(1).optional(),
+      to: z.string().min(1).optional(),
+      limit: z.number().int().min(1).max(ENTRIES_MAX_LIMIT).optional(),
+      before: z.string().min(1).optional(),
+      beforeEntryId: z.string().min(1).optional(),
+    },
+    (args) =>
+      getStore().then(({ store, ctx }) => listPersonEntries(store, ctx, args)).then(jsonResult).catch(errorResult)
   );
 
   server.tool('list_question_sets', 'List 360 review question sets with id, name, origin, question count, approval', () =>

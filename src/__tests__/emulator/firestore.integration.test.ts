@@ -1,5 +1,5 @@
 /** REQ-MCP-005: Question set tools. REQ-MCP-006: Cycle tools and derived progress. See docs/requirements.md. */
-/** REQ-MCP-002: Firebase session. REQ-MCP-004: Roster tools. REQ-MCP-005: Question set tools. REQ-MCP-006: Cycle tools and derived progress. Firestore-emulator integration tests. See docs/requirements.md. */
+/** REQ-MCP-002: Firebase session. REQ-MCP-004: Roster tools. REQ-MCP-005: Question set tools. REQ-MCP-006: Cycle tools and derived progress. REQ-MCP-009: Person 1:1 entry listing. Firestore-emulator integration tests. See docs/requirements.md. */
 /**
  * Integration leg for SCN-MCP-001/003/004/005: the MCP tool logic running
  * against a real Firestore emulator with the parent repo's security rules
@@ -27,11 +27,13 @@ import {
   type NotebookStore,
 } from '../../loopcloser/store.js';
 import { getPerson, listRoster, setTeam } from '../../tools/rosterTools.js';
+import { listPersonEntries } from '../../tools/entryTools.js';
 import { createQuestionSet, getQuestionSet, listQuestionSets } from '../../tools/questionSetTools.js';
 import { assignReviewers, createCycle, getCycleProgress } from '../../tools/cycleTools.js';
 import { McpValidationError } from '../../loopcloser/validators.js';
 import { REVIEW_RATING_MAX, type MemberRecord, type ReviewAssignmentRecord, type TeamRecord } from '../../loopcloser/records.js';
 import {
+  entriesPath,
   membersPath,
   notebookDocPath,
   reviewAssignmentsPath,
@@ -177,6 +179,50 @@ maybeDescribe('MCP tool logic against the Firestore emulator (rules enforced)', 
     expect(cleared?.teamIds).toBeUndefined();
   });
 
+  it('person entries: rule-accepted meeting-entry seeds list back newest first with ink flag, bounds and continuation; unknown person is a typed error', async () => {
+    await seedMember(owner.store, ctx, memberRecord('mem-carol', 'Carol Cedergren'));
+    const entry = (id: string, date: string, overrides: Record<string, unknown> = {}) => ({
+      id,
+      memberId: 'mem-carol',
+      date,
+      entryType: 'meeting',
+      content: `1:1 notes ${id}`,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+      ...overrides,
+    });
+    const seeds = [
+      entry('ent-1', '2026-11-01'),
+      // Ink entries carry the marker and may have empty markdown content.
+      entry('ent-2', '2026-11-02', { ink: true, content: '' }),
+      entry('ent-3', '2026-11-03'),
+      // Note entries (page-id memberId, never a person) and another person's entry never surface.
+      entry('ent-note', '2026-11-06', { entryType: 'note', memberId: 'page-abc' }),
+      entry('ent-other', '2026-11-05', { memberId: 'mem-bob' }),
+    ];
+    for (const seed of seeds) {
+      await owner.store.setDoc(`${entriesPath(ctx.uid, ctx.generationId)}/${seed.id}`, seed);
+    }
+
+    const page = await listPersonEntries(owner.store, ctx, { memberId: 'mem-carol' });
+    expect(page.entries.map((entry) => entry.id)).toEqual(['ent-3', 'ent-2', 'ent-1']);
+    expect(page.entries[1]?.ink).toBe(true);
+    expect(page.entries[1]?.content).toBe('');
+    expect(page.hasMore).toBe(false);
+
+    const windowed = await listPersonEntries(owner.store, ctx, { memberId: 'mem-carol', from: '2026-11-01', to: '2026-11-02' });
+    expect(windowed.entries.map((entry) => entry.id)).toEqual(['ent-2', 'ent-1']);
+
+    const page1 = await listPersonEntries(owner.store, ctx, { memberId: 'mem-carol', limit: 2 });
+    expect(page1.entries.map((entry) => entry.id)).toEqual(['ent-3', 'ent-2']);
+    expect(page1.oldestDateReturned).toBe('2026-11-02');
+    const page2 = await listPersonEntries(owner.store, ctx, { memberId: 'mem-carol', limit: 2, before: page1.oldestDateReturned! });
+    expect(page2.entries.map((entry) => entry.id)).toEqual(['ent-1']);
+    expect(page2.hasMore).toBe(false);
+
+    await expect(listPersonEntries(owner.store, ctx, { memberId: 'mem-ghost' })).rejects.toBeInstanceOf(McpValidationError);
+  });
+
   it('question sets: a valid record persists rule-accepted; an invalid ratingMax is rejected locally with no write', async () => {
     const created = await createQuestionSet(owner.store, ctx, {
       name: 'Engineering 360',
@@ -268,6 +314,10 @@ maybeDescribe('MCP tool logic against the Firestore emulator (rules enforced)', 
     });
     await expect(
       peer.store.listDocs(membersPath(owner.session.uid, ctx.generationId))
+    ).rejects.toMatchObject({ code: 'permission-denied' });
+    // REQ-MCP-009: the entries collection of another manager's notebook is equally denied.
+    await expect(
+      peer.store.listDocs(entriesPath(owner.session.uid, ctx.generationId))
     ).rejects.toMatchObject({ code: 'permission-denied' });
     // The peer own header is absent (read is allowed, snapshot missing), so
     // context resolution fails with the domain error, not a rules error.
