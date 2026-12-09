@@ -56,6 +56,28 @@ export interface MemberRecord {
   updatedAt: number;
 }
 
+export type EntryType = 'meeting' | 'note';
+/** SSOT discriminator value for 1:1 meeting entries (app schema precedent: filter on the constant). */
+export const ENTRY_TYPE_MEETING = 'meeting' as const satisfies EntryType;
+
+/**
+ * Narrow projection of the app's MeetingEntryRecord (upstream SSOT:
+ * src/sharedSrc/src/notebook/schema.ts). Note entries (entryType 'note') stay
+ * app-only: their memberId carries a notes-page id, never a person.
+ */
+export interface MeetingEntryRecord {
+  id: string;
+  memberId: string;
+  /** ISO date string, e.g. 2026-08-23. */
+  date: string;
+  entryType: 'meeting';
+  /** Read-model ink-page hint (ADR 0014 decision 1); a hint, never authoritative. */
+  ink?: true;
+  content: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
 export type ReviewQuestionKind = 'free-text' | 'rating';
 
 export interface ReviewQuestion {
